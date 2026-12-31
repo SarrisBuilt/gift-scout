@@ -8,10 +8,12 @@ import { StringDecoder } from 'node:string_decoder';
 
 const MAX_OUTPUT = 4 * 1024 * 1024, STDERR_TAIL = 8 * 1024, GRACE_MS = 3000, DEAD_WAIT_MS = 5000;
 
-/** code says what went wrong, detail is for the server log only and may hold anything the program wrote. */
+/** code says what went wrong. detail is for the server log: an exit code, a name that was checked or words of our own, never what a program wrote or where a file is. */
 export class CliError extends Error {
   constructor(code, detail = '') { super(code); this.code = code; this.detail = String(detail); }
 }
+/** Any error as a CliError. Of one that is not ours only the kind is kept, because its message can hold a path. */
+export const asCliError = (e) => (e instanceof CliError ? e : new CliError('crashed', `internal error ${[e?.code, e?.name].find((s) => /^\w{1,40}$/.test(s ?? '')) ?? ''}`));
 
 const ALLOWED = ['HOME', 'PATH', 'USER', 'LOGNAME', 'LANG', 'TERM', 'TMPDIR', 'TZ', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR'];
 /** What a program needs to run as the signed-in user, and the vars we set for it. A list of what stays, so that no key or password can slip through. */
@@ -110,7 +112,7 @@ async function launch(jobDir, pids, { bin, args, session, env = process.env, var
   try {
     child = spawn(bin, args, { cwd: jobDir, env: childEnv(env, vars), shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     if (child.pid) { live.add(child.pid); pids.push(child.pid); noteOwner(jobDir, child.pid, bin); }
-    child.on('error', (e) => fail(new CliError(['ENOENT', 'EACCES'].includes(e.code) ? 'not_found' : 'crashed', e.message)));
+    child.on('error', (e) => fail(new CliError(['ENOENT', 'EACCES'].includes(e.code) ? 'not_found' : 'crashed', `did not start: ${e.code}`)));
     // The program itself is done: whatever it started and left behind ends too, and with it the last hold on the pipes.
     child.on('exit', () => killGroup(child.pid));
     timer = setTimeout(() => fail(new CliError('timeout')), timeoutMs); signal?.addEventListener('abort', onAbort, { once: true });

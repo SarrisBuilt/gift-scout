@@ -109,7 +109,7 @@ test('claude: the exact arguments, with no tools or only its search, and the que
 test('codex: the exact arguments, with search off or live, and the question on stdin', async (t) => {
   const a = setup(t, 'codex'); assert.deepEqual((await a.ask()).data, GOOD); assert.deepEqual((await a.ask({ web: true })).data, GOOD);
   for (const [i, r] of a.cli.runs().entries()) {
-    assert.deepEqual(r.args, ['exec', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', ...['shell_tool', 'unified_exec', 'apps', 'browser_use', 'computer_use', 'image_generation', 'multi_agent', 'hooks', 'plugins', 'view_image'].flatMap((f) => ['--disable', f]), '--sandbox', 'read-only', '-c', `web_search="${i ? 'live' : 'disabled'}"`, '-c', 'mcp_servers={}', '-c', 'project_doc_max_bytes=0', '-C', r.cwd, '-m', 'gpt-6-astra', '--json', '--output-schema', join(r.cwd, 'schema.json'), '-']);
+    assert.deepEqual(r.args, ['exec', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', ...['shell_tool', 'unified_exec', 'apps', 'browser_use', 'computer_use', 'image_generation', 'multi_agent', 'hooks', 'plugins', 'view_image'].flatMap((f) => ['--disable', f]), '--sandbox', 'read-only', '-c', `web_search="${i ? 'live' : 'disabled'}"`, '-c', 'mcp_servers={}', '-c', 'project_doc_max_bytes=0', '-c', 'model_reasoning_effort="medium"', '-C', r.cwd, '-m', 'gpt-6-astra', '--json', '--output-schema', join(r.cwd, 'schema.json'), '-']);
     assert.deepEqual(r.files['schema.json'], { text: SCHEMA, mode: 0o600 }); assert.match(r.stdin, /^SYS\n\n[^]*\n\nUSER$/); assert.ok(r.cwd.startsWith(join(a.dataDir, 'tmp', `run-${process.pid}-`)) && !existsSync(r.cwd));
   }
   assert.deepEqual(a.cli.checks().map((c) => c.args), [['login', 'status'], ['login', 'status']]); a.clean();
@@ -185,7 +185,7 @@ test('agy: its own settings may not name another provider', async (t) => {
 
 // ---- the options that shut it in ----
 test('a program that lacks one of the options is never asked anything, and is looked at again after an update', async (t) => {
-  const wanted = { agy: ['--include-default-customizations'], claude: ['--tools', '--setting-sources', '--safe-mode', '--strict-mcp-config', '--mcp-config', '--permission-mode', '--permission-prompts', '--json-schema', '--no-session-persistence', '--disable-slash-commands'], codex: ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--disable', '--sandbox', '--output-schema', '--skip-git-repo-check', '--json'] };
+  const wanted = { agy: ['--include-default-customizations'], claude: ['--tools', '--setting-sources', '--safe-mode', '--strict-mcp-config', '--mcp-config', '--permission-mode', '--permission-prompts', '--json-schema', '--no-session-persistence', '--disable-slash-commands', '--effort'], codex: ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--disable', '--sandbox', '--output-schema', '--skip-git-repo-check', '--json'] };
   await Promise.all(CLIS.flatMap((who) => wanted[who].map(async (option) => {
     const help = HELP[who].replace(new RegExp(`${option}(?![\\w-])`), `${option}-gone`), a = setup(t, who, { help: `${help}${' '.repeat(40)}${option} is only mentioned here\n` }); assert.notEqual(help, HELP[who], option);
     await unsent(a, /does not offer every option.*nothing was sent.*Update it/); assert.ok(a.logged.join().includes(`missing: ${option}`), option); assert.equal(a.cli.checks().length + a.cli.runs().length, 0);

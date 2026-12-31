@@ -19,17 +19,23 @@ document.addEventListener('DOMContentLoaded', () => {
     who.addEventListener('change', fit); fit();
   }
 
-  // Another provider for this search: its models at once, instead of the button that loads the page again.
-  const box = document.querySelector('[data-routes]'), route = box?.querySelector('[data-route-select]');
-  if (route) {
-    const routes = JSON.parse(box.dataset.routes); let shown = [...route.options].find((o) => o.defaultSelected)?.value;
-    const fit = () => {
-      const r = routes.find((x) => x.key === route.value); if (!r || r.key === shown) return;
-      for (const [name, now] of [['plan_model', r.planModel], ['scout_model', r.scoutModel]]) box.querySelector(`select[name="${name}"]`).replaceChildren(...r.models.map((m) => new Option(m, m, m === now, m === now)));
-      shown = r.key;
+  // Provider, model and effort go together: another provider brings its models at once, instead of the button that loads the page again, and another model its efforts.
+  for (const box of document.querySelectorAll('[data-routes]')) {
+    const routes = JSON.parse(box.dataset.routes), route = box.querySelector('[data-route-select]'), list = (name) => box.querySelector(`select[name="${name}"]`); let shown = route ? [...route.options].find((o) => o.defaultSelected)?.value : routes[0]?.key;
+    const effort = (kind, r, wanted) => {
+      const el = list(`${kind}_effort`), m = r.models.find((x) => x.id === list(`${kind}_model`).value), levels = m?.efforts ?? [], now = [wanted, el.value, m?.defaultEffort].find((e) => levels.includes(e));
+      el.replaceChildren(...levels.map((e) => new Option(e, e, e === now, e === now))); el.disabled = !levels.length; el.closest('label').hidden = !levels.length;
     };
-    box.querySelector('[data-route-load]').hidden = true;
-    route.addEventListener('change', fit); addEventListener('pageshow', fit); // going back to this page, the browser puts the provider back but not the models that go with it
+    const fit = () => {
+      const r = route ? routes.find((x) => x.key === route.value) : routes[0]; if (!r) return;
+      const other = r.key !== shown; shown = r.key;
+      for (const kind of ['plan', 'scout']) {
+        if (other) list(`${kind}_model`).replaceChildren(...r.models.map((m) => new Option(m.label, m.id, m.id === r[`${kind}Model`], m.id === r[`${kind}Model`])));
+        effort(kind, r, other ? r[`${kind}Effort`] : undefined);
+      }
+    };
+    const load = box.querySelector('[data-route-load]'); if (load) load.hidden = true;
+    box.addEventListener('change', fit); fit(); addEventListener('pageshow', fit); // going back to this page, the browser puts the provider back but not the models that go with it
   }
 
   document.querySelector('[data-copy]')?.addEventListener('focus', (e) => e.target.select());

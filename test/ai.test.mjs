@@ -58,7 +58,7 @@ test('settings: an API and a subscription CLI next to each other', () => {
   }
   assert.deepEqual([readAiConfig({ AI_SUB_PROVIDER: 'codex' }).defaultMode, readAiConfig({ AI_SUB_PROVIDER: 'codex' }).api], ['subscription', null]);
   invalid({ ...KEYS.gemini, ...KEYS.openai, AI_SUB_PROVIDER: 'agy' }, /More than one AI provider/); for (const bad of ['gemini', 'sk-pasted']) invalid({ ...KEYS.gemini, AI_SUB_PROVIDER: bad }, /AI_SUB_PROVIDER in \.env is not a known/);
-  invalid({ ...KEYS.gemini, AI_MODE: 'subscription' }, /no subscription CLI/); invalid({ AI_SUB_PROVIDER: 'agy', AI_MODE: 'api' }, /no AI provider key/); invalid({ ...KEYS.gemini, AI_MODE: 'sk-pasted' }, /AI_MODE/); // never silently bills the API key
+  const asks = readAiConfig({ ...KEYS.gemini, AI_MODE: 'subscription' }); assert.deepEqual([asks.state, asks.defaultRoute], ['ready', '']); assert.match(asks.needsSub, /no subscription is turned on/); invalid({ AI_SUB_PROVIDER: 'agy', AI_MODE: 'api' }, /no AI provider key/); invalid({ ...KEYS.gemini, AI_MODE: 'sk-pasted' }, /AI_MODE/); // never silently bills the API key
 });
 test('settings: CLAUDE_CLI_ENABLED=1 from earlier versions means what it always did', () => {
   const old = { CLAUDE_CLI_ENABLED: '1' };
@@ -70,12 +70,12 @@ test('settings: CLAUDE_CLI_ENABLED=1 from earlier versions means what it always 
 test('settings: which model setting counts, what is on offer, and what no model or program may be called', () => {
   const api = (env) => { const { planModel, scoutModel, models } = readAiConfig({ ...KEYS.gemini, ...env }).api; return [planModel, scoutModel, models]; }, sub = (env) => { const { planModel, scoutModel, models } = readAiConfig(env).subscription; return [planModel, scoutModel, models]; };
   assert.deepEqual(api({ AI_MODELS: 'x, y,,x', AI_SUB_MODEL: 'no' }), ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'x', 'y']]); assert.deepEqual(api({ AI_MODEL: 'm', AI_PLAN_MODEL: 'p' }), ['p', 'm', ['p', 'm', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']]);
-  assert.deepEqual(readAiConfig(KEYS.anthropic).api.models, ['claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-sonnet-5-5', 'claude-opus-5-5']);
+  assert.deepEqual(readAiConfig(KEYS.anthropic).api.models, ['claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6']);
   assert.deepEqual(sub({ AI_PROVIDER: 'codex', AI_MODEL: 'm', AI_SCOUT_MODEL: 's', AI_MODELS: 'x' }), ['m', 's', ['m', 's', 'gpt-6-astra', 'gpt-5.6-luna', 'x']]); // on its own, the general settings are for it
   assert.deepEqual(sub({ ...KEYS.gemini, AI_SUB_PROVIDER: 'codex', AI_MODEL: 'm', AI_MODELS: 'x', AI_SUB_SCOUT_MODEL: 's', AI_SUB_MODELS: 'z' }), ['gpt-6-astra', 's', ['gpt-6-astra', 's', 'gpt-5.6-luna', 'z']]); // next to an API, they are not
   assert.deepEqual(sub({ AI_SUB_PROVIDER: 'claude', CLAUDE_PLAN_MODEL: 'opus', CLAUDE_SCOUT_MODEL: 'haiku', AI_SUB_PLAN_MODEL: 'fable' }).slice(0, 2), ['fable', 'haiku']);
   const c = readAiConfig({ ...KEYS.compatible, AI_MODEL: '', AI_PLAN_MODEL: 'p', AI_SCOUT_MODEL: 's' }).api; assert.deepEqual(c.models, ['p', 's']); invalid({ ...KEYS.compatible, AI_MODEL: '', AI_PLAN_MODEL: 'p' }, /AI_MODEL/);
-  const many = (n) => Array.from({ length: n }, (_, i) => `m${i}`).join(); assert.equal(api({ AI_MODELS: many(18) })[2].length, 20); invalid({ ...KEYS.gemini, AI_MODELS: many(19) }, /20 models/); invalid({ AI_SUB_PROVIDER: 'claude', AI_SUB_MODELS: many(18) }, /20 models/);
+  const many = (n) => Array.from({ length: n }, (_, i) => `m${i}`).join(); assert.equal(api({ AI_MODELS: many(48) })[2].length, 50); invalid({ ...KEYS.gemini, AI_MODELS: many(49) }, /50 models/); invalid({ AI_SUB_PROVIDER: 'claude', AI_SUB_MODELS: many(48) }, /50 models/);
   for (const bad of ['x'.repeat(121), 'a\u0007b']) for (const k of ['AI_MODEL', 'AI_PLAN_MODEL', 'AI_SCOUT_MODEL', 'AI_MODELS']) invalid({ ...KEYS.gemini, [k]: bad }, new RegExp(`${k} in`));
   for (const k of ['AI_SUB_MODEL', 'AI_SUB_PLAN_MODEL', 'AI_SUB_SCOUT_MODEL', 'AI_SUB_MODELS']) { invalid({ AI_SUB_PROVIDER: 'codex', [k]: '-pasted' }, new RegExp(`${k} in`)); invalid({ AI_SUB_PROVIDER: 'agy', [k]: 'Orchestrator (Neon)' }, /Orchestrator/); }
   for (const [p, k] of [['agy', 'AGY_BIN'], ['claude', 'CLAUDE_BIN'], ['codex', 'CODEX_BIN']]) { for (const bad of ['./pasted', 'a/pasted', '-pasted', 'pasted; id', '/opt/my pasted', '$(pasted)', 'C:\\pasted']) invalid({ AI_PROVIDER: p, [k]: bad }, new RegExp(k)); assert.equal(readAiConfig({ AI_PROVIDER: p, [k]: '/opt/tool-1.2' }).subscription.bin, '/opt/tool-1.2'); }

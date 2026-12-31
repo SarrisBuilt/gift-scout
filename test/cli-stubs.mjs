@@ -44,7 +44,7 @@ export const usage = (...left) => ({ status: 'SUCCESS', command: { data: { group
 /** The options in the help of each program, laid out like the real ones. */
 export const HELP = {
   agy: 'Usage: agy acp [flags]\n\nFlags:\n  --agent                           Agent for the ACP session\n  --include-default-customizations  Include default customizations (default true)\n',
-  claude: `Usage: claude [options]\n\nOptions:\n  --allowedTools, --allowed-tools <tools...>  Tools to allow\n${['--tools <tools...>', '--setting-sources <sources>', '--safe-mode', '--strict-mcp-config', '--mcp-config <configs...>', '--permission-mode <mode>', '--permission-prompts <target>', '--json-schema <schema>', '--no-session-persistence', '--disable-slash-commands'].map((o) => `  ${o.padEnd(38)}What it does, see\n${' '.repeat(40)}--other-option for more\n`).join('')}`,
+  claude: `Usage: claude [options]\n\nOptions:\n  --allowedTools, --allowed-tools <tools...>  Tools to allow\n${['--tools <tools...>', '--setting-sources <sources>', '--safe-mode', '--strict-mcp-config', '--mcp-config <configs...>', '--permission-mode <mode>', '--permission-prompts <target>', '--json-schema <schema>', '--no-session-persistence', '--disable-slash-commands', '--effort <level>'].map((o) => `  ${o.padEnd(38)}What it does, see\n${' '.repeat(40)}--other-option for more\n`).join('')}`,
   codex: `Usage: codex exec [OPTIONS] [PROMPT]\n\nOptions:\n${['    --disable <FEATURE>', '-s, --sandbox <SANDBOX_MODE>', '    --skip-git-repo-check', '    --ephemeral', '    --ignore-user-config', '    --ignore-rules', '    --output-schema <FILE>', '    --json'].map((o) => `  ${o}\n          What it does\n\n`).join('')}`,
 };
 /** A token with this text as its payload, and as its header if that is given too. */

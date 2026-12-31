@@ -25,6 +25,8 @@ const SEARCH = { gemini: 0.014, openai: 0.010, anthropic: 0.010, 'openai-compati
 export const MAX_SEARCHES = 5; // assumed per request. OpenAI and Anthropic are told to stop there; Gemini and its Google Search take no such cap, so it may do more
 const SEARCH_INPUT = 60_000; // tokens of search results a request may read, billed as input
 const CHARS_PER_TOKEN = 3; // on the high side
+/** How many times the usual length an answer may have at this effort. Thinking counts as output, so without more room a hard thinker would be cut off. */
+export const roomFor = (effort) => ({ high: 2, xhigh: 4, max: 4, ultra: 4 })[effort] ?? 1;
 
 function usd(provider, model, input, output, searches, at) {
   const key = model.replace(/^models\//, '').replace(/-\d{8}$/, '');

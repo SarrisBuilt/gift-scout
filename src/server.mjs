@@ -24,15 +24,20 @@ const HEADERS = {
 const PFIELDS = ['name', 'relation', 'birthday', 'age_note', 'interests', 'loves', 'avoid', 'sizes', 'allergies', 'stores', 'owns', 'notes'];
 const EDITABLE = [...PFIELDS, 'budget_max'];
 const FLASH = { saved: 'Saved.', removed: 'Removed. You can put it back below.', restored: 'Put back.', undone: 'Undone.', added: 'Added.', clue: 'Clue saved.', gift: 'Gift saved, with the price read from the shop.', unread: 'Gift saved, but the shop page could not be read. Check the price yourself.',
-  same: 'Checked. The price has not changed.', down: 'Checked. The price dropped.', up: 'Checked. The price rose.', nocheck: 'The price could not be confirmed this time. The last known one is still shown.', token: 'New calendar link made. The old one no longer works.', cleared: 'Chat cleared. The profile stays as it is.', ai_mode: 'AI mode updated.', ai_models: 'AI models updated.' };
+  same: 'Checked. The price has not changed.', down: 'Checked. The price dropped.', up: 'Checked. The price rose.', nocheck: 'The price could not be confirmed this time. The last known one is still shown.', token: 'New calendar link made. The old one no longer works.', cleared: 'Chat cleared. The profile stays as it is.', ai_mode: 'AI mode updated.', ai_models: 'AI models updated.', ai_on: 'Subscription turned on.', ai_off: 'Subscription turned off.', ai_checked: 'Looked again. What was found is below.' };
 const MAX_BODY = 64_000;
 
-const modelKey = (kind, mode, provider) => `ai_${kind}_model:${mode}:${provider}`;
+const modelKey = (kind, mode, provider) => `ai_${kind}_model:${mode}:${provider}`, effortKey = (kind, route) => `ai_${kind}_effort:${route}`, subKey = (provider) => `ai_sub_enabled:${provider}`;
+/** ai_mode is what earlier versions read, so going back to one keeps the choice. */
+const saveRoute = (db, key) => { setSetting(db, 'ai_route', key); setSetting(db, 'ai_mode', key.split(':')[0]); }, undecided = (db) => getSetting(db, 'ai_route') === null && getSetting(db, 'ai_mode') === null;
 /** Everything wired together. fetchImpl, cliEnv and checkLink are replaced in tests. */
 export function compose({ config, db, fetchImpl, cliEnv, checkLink = realCheck }) {
   const { currency, country } = config;
   const spend = createSpend(db, { budgetUsd: config.monthlyBudgetUsd });
-  const ai = createAi({ config: config.ai, spend, fetchImpl, dataDir: config.dataDir, env: cliEnv, savedRoute: () => getSetting(db, 'ai_route'), savedMode: () => getSetting(db, 'ai_mode'), savedModel: (...of) => getSetting(db, modelKey(...of)) });
+  const ai = createAi({ config: config.ai, spend, fetchImpl, dataDir: config.dataDir, env: cliEnv, savedRoute: () => getSetting(db, 'ai_route'), savedMode: () => getSetting(db, 'ai_mode'), savedModel: (...of) => getSetting(db, modelKey(...of)), savedEffort: (...of) => getSetting(db, effortKey(...of)), savedSub: (provider) => getSetting(db, subKey(provider)) });
+  // Running on a subscription counts as a choice from the first start on. Otherwise taking it out of .env later would move everything to an API key that is also there,
+  // or to another CLI. An ai_mode from an earlier version does not say which one it was, so it is not enough.
+  tx(db, () => { if (getSetting(db, 'ai_route') === null && ai.wanted.startsWith('subscription:')) saveRoute(db, ai.wanted); });
   const research = makeResearch(db, { ai, spend, checkLink, currency, country });
   const parts = { config, db, spend, ai, research, ideas: makeIdeas(db, { checkLink, currency, country }), profiler: makeProfiler(db, { ai, currency }), auth: createAuth({ db, password: config.password, passwordHash: config.passwordHash }) };
   return { ...parts, app: createApp(parts) };
@@ -77,8 +82,6 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
   const runView = (id, extra) => { const r = need(one('SELECT * FROM run WHERE id = ?', id)); return { run: r, p: person(r.person_id), o: occ(r.occasion_id), ideas: all('SELECT i.*, o.archived occasion_archived FROM idea i LEFT JOIN occasion o ON o.id = i.occasion_id WHERE i.run_id = ? ORDER BY i.rank', id), ...extra }; };
   /** The route a form names, or null. mode alone is what forms sent before there could be several providers of a kind, and counts while it can only mean one. */
   const routeIn = (f) => ai.route(f.get('route') ?? ai.modes[f.get('mode')]?.key);
-  /** ai_mode is what earlier versions read, so going back to one keeps the choice. */
-  const saveRoute = (r) => { setSetting(db, 'ai_route', r.key); setSetting(db, 'ai_mode', r.mode); };
   /** Back to the page the button was on. */
   function back(req, m, id, fallback) {
     let to = fallback, show = '';
@@ -90,23 +93,41 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
     ['GET', /^\/$/, (_, __, q) => P.home({ people: all('SELECT * FROM person WHERE archived = 0 ORDER BY name COLLATE NOCASE'), archived: all('SELECT id, name FROM person WHERE archived = 1'), upcoming: ideas.upcoming(),
       clueCounts: new Map(all('SELECT person_id p, count(*) n FROM clue WHERE archived = 0 GROUP BY 1').map((r) => [r.p, r.n])), runs: all(`SELECT id, occasion_id, status FROM run WHERE status IN ${ACTIVE}`), flash: flash(q) })],
     ['GET', /^\/saved$/, (_, __, q) => P.saved({ ideas: all(`${IDEA} WHERE i.status IN ('love','bought','wrapped') AND p.archived = 0 ORDER BY i.id DESC`), show: q.get('show') ?? '', flash: flash(q) })],
-    ['GET', /^\/settings$/, (_, __, q, req) => P.settings({ used: spend.used(), feedUrl: feedUrl(req), signOut: auth.required, flash: flash(q) })],
-    ['POST', /^\/settings\/ai-mode$/, (_, f) => {
-      const r = routeIn(f);
+    ['GET', /^\/settings$/, async (_, __, q, req) => { await ai.probeSubscriptions(); return P.settings({ used: spend.used(), feedUrl: feedUrl(req), signOut: auth.required, flash: flash(q) }); }],
+    ['POST', /^\/settings\/ai-refresh$/, async () => { await ai.probeSubscriptions({ fresh: true }); return { to: '/settings?m=ai_checked#subs' }; }],
+    // Turning on needs a CLI that is connected right now. Turning off always works.
+    ['POST', /^\/settings\/ai-subs$/, async (_, f) => {
+      const provider = f.get('provider'), on = f.get('enabled'), known = () => ai.subscriptions.find((c) => c.provider === provider);
+      if (!known() || !['1', '0'].includes(on)) throw new UserError('Pick a subscription from the list, and turn it on or off.');
+      if (on === '1') { await ai.probeSubscriptions({ only: [provider] }); const c = known(); if (!c.connected) throw new UserError(`${c.label} cannot be turned on because it is not connected. ${c.error}`); }
+      tx(db, () => {
+        const key = `subscription:${provider}`, first = on === '1' && ai.status.state === 'disabled' && undecided(db);
+        // The one in use stays the choice when it is turned off: without this, nothing would say so once .env does not name it any more.
+        if (on === '0' && getSetting(db, 'ai_route') === null && ai.wanted === key) saveRoute(db, key);
+        setSetting(db, subKey(provider), on);
+        // The first thing ever to be set up is also the one to use, and so is the only one when AI_MODE asks for a subscription. After that, only a choice changes which one is.
+        if (first || (undecided(db) && ai.wanted === key)) saveRoute(db, key);
+      });
+      return { to: `/settings?m=${on === '1' ? 'ai_on' : 'ai_off'}#subs` };
+    }],
+    ['POST', /^\/settings\/ai-mode$/, async (_, f) => {
+      await ai.probeSubscriptions({ only: 'on', maxAgeMs: Infinity }); const r = routeIn(f);
       // With only one way set up there is nothing to choose, except when the saved one is gone and the other has to be agreed to.
-      if ((ai.routes.length < 2 && ai.status.state !== 'unavailable') || !r) throw new UserError('Pick an AI provider that is set up in .env.');
-      tx(db, () => saveRoute(r)); return { to: '/settings?m=ai_mode' };
+      if ((ai.routes.length < 2 && ai.status.state !== 'unavailable') || !r) throw new UserError('Pick an AI provider that is set up and connected.');
+      tx(db, () => saveRoute(db, r.key)); return { to: '/settings?m=ai_mode' };
     }],
     // route is the one the page showed, so that a switch made meanwhile does not send these models to the other provider.
-    ['POST', /^\/settings\/ai$/, (_, f) => {
-      const r = f.has('route') || f.has('mode') ? routeIn(f) : ai.route(ai.status.key), kinds = ['plan', 'scout'].filter((kind) => f.has(`${kind}_model`));
-      if (!r) throw new UserError('That way of running the AI is not set up in .env.');
-      const refuse = () => { throw new UserError(`Pick a model from the list. ${modelsSetting(r.provider)} in .env can add more.`); };
-      if (!kinds.length) refuse();
-      try { ai.resolveRoute({ route: r.key, planModel: f.get('plan_model') ?? r.planModel, scoutModel: f.get('scout_model') ?? r.scoutModel }); } catch { refuse(); }
+    // An empty effort means the one from .env, or the model's own. Everything from here to the end happens at once, so two saves cannot mix.
+    ['POST', /^\/settings\/ai$/, async (_, f) => {
+      await ai.probeSubscriptions({ only: 'on', maxAgeMs: Infinity });
+      const r = f.has('route') || f.has('mode') ? routeIn(f) : ai.route(ai.status.key), sent = ['plan', 'scout'].flatMap((kind) => ['model', 'effort'].map((what) => [kind, what, f.get(`${kind}_${what}`)])).filter(([, , v]) => v !== null);
+      if (!r) throw new UserError('That way of running the AI is not set up, or not connected.');
+      const refuse = () => { throw new UserError(`Pick a model from the list, and an effort that model has. ${modelsSetting(r.provider)} in .env can add more models.`); };
+      if (!sent.length) refuse();
+      try { ai.resolveRoute({ route: r.key, planModel: f.get('plan_model') ?? r.planModel, planEffort: f.get('plan_effort'), scoutModel: f.get('scout_model') ?? r.scoutModel, scoutEffort: f.get('scout_effort') }); } catch { refuse(); }
       // Models picked for the only way there is are a choice for that way too, so what .env gets later cannot move them to another bill. Not while the AI is paused: that takes a choice of its own.
       const only = ai.routes.length === 1 && ai.status.key === r.key;
-      tx(db, () => { for (const kind of kinds) setSetting(db, modelKey(kind, r.mode, r.provider), f.get(`${kind}_model`)); if (only) saveRoute(r); });
+      tx(db, () => { for (const [kind, what, v] of sent) setSetting(db, what === 'model' ? modelKey(kind, r.mode, r.provider) : effortKey(kind, r.key), v); if (only) saveRoute(db, r.key); });
       return { to: '/settings?m=ai_models' };
     }],
     ['POST', /^\/settings\/calendar-token$/, () => { rotateIcsToken(db); return { to: '/settings?m=token' }; }],
@@ -168,12 +189,16 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
     ['POST', /^\/person\/(\d+)\/past$/, ([id], f) => { person(id); if (!t(f, 'title')) throw new UserError('Name the gift.'); insert('past_gift', { person_id: id, title: t(f, 'title', 200), occasion: t(f, 'occasion', 80), year: t(f, 'year', 20), verdict: t(f, 'verdict', 200) }); return { to: `/person/${id}?m=added#past` }; }],
     ['POST', /^\/past\/(\d+)\/(archive|restore)$/, ([id, w]) => { const g = need(one('SELECT * FROM past_gift WHERE id = ?', id)); run('UPDATE past_gift SET archived = ? WHERE id = ?', Number(w === 'archive'), id); return { to: `/person/${g.person_id}?m=${w === 'archive' ? 'removed' : 'restored'}#past` }; }],
 
-    ['GET', /^\/search\/(\d+)$/, ([id], _, q) => {
-      const { o, p } = active(id), like = q.get('like') ?? '', route = ai.route(q.get('route')) ?? ai.status, model = (k, now) => (route.models.includes(q.get(k)) ? q.get(k) : now);
+    ['GET', /^\/search\/(\d+)$/, async ([id], _, q) => {
+      const { o, p } = active(id), like = q.get('like') ?? ''; await ai.probeSubscriptions({ only: 'on', maxAgeMs: Infinity });
+      const base = ai.route(q.get('route')) ?? ai.status, of = (kind) => { // what was picked before a look at the preview, as far as it goes with the provider
+        const m = base.models.find((x) => x.id === q.get(`${kind}_model`)), level = q.get(`${kind}_effort`), at = m ?? base.models.find((x) => x.id === base[`${kind}Model`]);
+        return { [`${kind}Model`]: at?.id, [`${kind}Effort`]: at?.efforts.includes(level) ? level : '' };
+      }, route = base.state === 'ready' ? ai.resolveRoute({ route: base.key, ...of('plan'), ...of('scout') }) : base;
       const choice = { vibe: vibeOf(q), tier: tierOf(q), steer: t(q, 'steer', 400) || (/^\d{1,15}$/.test(like) ? research.likeSteer(p.id, Number(like)) : '') };
-      return P.search({ p, o, ...choice, route, planModel: model('plan_model', route.planModel), scoutModel: model('scout_model', route.scoutModel), exact: q.has('exact'), when: nextDate(o, p.birthday), payload: research.preview(p.id, o.id, choice) });
+      return P.search({ p, o, ...choice, route, exact: q.has('exact'), when: nextDate(o, p.birthday), payload: research.preview(p.id, o.id, choice) });
     }],
-    ['POST', /^\/search\/(\d+)$/, ([id], f) => { const { o, p } = active(id); if (!ai.ready) return { status: 503, body: P.setup('Find gifts') }; return { to: `/run/${research.start(p.id, o.id, { vibe: vibeOf(f), tier: tierOf(f), steer: t(f, 'steer', 400), pauseAfterPlan: f.get('action') === 'plan', route: f.get('route'), planModel: f.get('plan_model'), scoutModel: f.get('scout_model') })}` }; }],
+    ['POST', /^\/search\/(\d+)$/, async ([id], f) => { await ai.probeSubscriptions({ only: 'on', maxAgeMs: Infinity }); const { o, p } = active(id); if (!ai.ready) return { status: 503, body: P.setup('Find gifts') }; return { to: `/run/${research.start(p.id, o.id, { vibe: vibeOf(f), tier: tierOf(f), steer: t(f, 'steer', 400), pauseAfterPlan: f.get('action') === 'plan', route: f.get('route'), planModel: f.get('plan_model'), planEffort: f.get('plan_effort'), scoutModel: f.get('scout_model'), scoutEffort: f.get('scout_effort') })}` }; }],
     ['GET', /^\/run\/(\d+)$/, ([id], _, q) => P.run(runView(id, { flash: flash(q) }))],
     ['GET', /^\/api\/run\/(\d+)$/, ([id]) => ({ json: P.runStatus(need(one('SELECT * FROM run WHERE id = ?', id)), one('SELECT count(*) n FROM idea WHERE run_id = ?', id).n) })],
     ['POST', /^\/run\/(\d+)\/scout$/, ([id], f) => {
@@ -207,7 +232,7 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
   /** What went wrong, in words for the page. Anything unexpected goes to the server log instead. */
   function explain(e) {
     if (e instanceof UserError) return { status: e.status, message: e.message };
-    if (e instanceof AiError) return { status: { not_configured: 503, busy: 409, cleared: 409 }[e.code] ?? 502, message: e.message };
+    if (e instanceof AiError) return { status: { not_configured: 503, turned_off: 503, busy: 409, cleared: 409 }[e.code] ?? 502, message: e.message };
     if (e?.code === 'budget') return { status: 429, message: e.message };
     console.error(e);
     return { status: 500, message: 'Something went wrong. Nothing was changed.' };

@@ -55,7 +55,7 @@ test('a search in review or in the queue stays on the way and the models it was 
     const cli = stub(tempDir(t), 'claude', { answers: SAYS }), g = gate(), f = scoutApi({ gate: { scout: g.shut } });
     await using({ env: { ...AI, AI_SUB_PROVIDER: 'claude', CLAUDE_BIN: cli.bin }, fetchImpl: f, before: people }, async (a) => {
       const set = (mode) => a.go('/settings/ai-mode', { mode }), sub = first === 'subscription', seen = () => [f.calls.length, cli.runs().length, a.row('SELECT count(*) n FROM spend').n]; await set(first);
-      const one = await plan(a), r = await settled(a.db, one); assert.equal(r.status, 'review', r.error); assert.deepEqual(JSON.parse(r.route_json), { mode: first, provider: sub ? 'claude' : 'gemini', planModel: sub ? 'sonnet' : 'gemini-3.5-flash-lite', scoutModel: sub ? 'sonnet' : 'gemini-3.5-flash-lite', web: true, endpoint: sub ? '' : 'https://generativelanguage.googleapis.com' }); assert.deepEqual([r.provider, r.model], sub ? ['claude', 'sonnet'] : ['gemini', 'gemini-3.5-flash-lite']);
+      const one = await plan(a), r = await settled(a.db, one); assert.equal(r.status, 'review', r.error); assert.deepEqual(JSON.parse(r.route_json), { route: sub ? 'subscription:claude' : 'api:gemini', mode: first, provider: sub ? 'claude' : 'gemini', planModel: sub ? 'sonnet' : 'gemini-3.5-flash-lite', planEffort: sub ? 'high' : 'default', scoutModel: sub ? 'sonnet' : 'gemini-3.5-flash-lite', scoutEffort: sub ? 'high' : 'default', web: true, endpoint: sub ? '' : 'https://generativelanguage.googleapis.com' }); assert.deepEqual([r.provider, r.model], sub ? ['claude', 'sonnet'] : ['gemini', 'gemini-3.5-flash-lite']);
       if (sub) cli.play({ wait: true }); const two = idOf(await a.go('/search/2', { action: 'run' })); await until(() => (sub ? cli.runs().length >= 2 : f.calls.length >= 3)); // one is in review, this one keeps the worker busy
       const three = idOf(await a.go('/search/3', { action: 'run' })); assert.equal(run(a, three).status, 'queued'); assert.deepEqual([run(a, three).provider, run(a, three).model], [r.provider, r.model]);
       await set(other); await a.go('/settings/ai', { mode: first, plan_model: sub ? 'opus' : 'gemini-3.8-flash', scout_model: sub ? 'opus' : 'gemini-3.8-flash' });
@@ -85,12 +85,12 @@ test('a search queued by the version before takes the current way', async () => 
 test('models for one search: offered when there is a choice, only from the list, and Settings stay as they are', async () => {
   const f = scoutApi(); await using({ env: AI, fetchImpl: f, before: people }, async (a) => {
     const page = (await a.go('/search/1')).t; assert.match(page, /Model for this search/); assert.equal(page.match(/value="gemini-3\.5-flash-lite" selected/g).length, 2);
-    assert.match((await a.go('/search/1?exact=1&plan_model=gemini-3.8-flash&scout_model=nope')).t, /<details open><summary>Model for this search[\s\S]*value="gemini-3\.8-flash" selected[\s\S]*value="gemini-3\.5-flash-lite" selected/); // a look at the preview keeps the choice
+    assert.match((await a.go('/search/1?exact=1&plan_model=gemini-3.8-flash&scout_model=nope')).t, /<details open data-routes="[^"]*"><summary>Model for this search[\s\S]*value="gemini-3\.8-flash" selected[\s\S]*value="gemini-3\.5-flash-lite" selected/); // a look at the preview keeps the choice
     for (const bad of [{ plan_model: 'nope' }, { scout_model: 'sonnet' }]) assert.equal((await a.go('/search/1', { action: 'run', ...bad })).s, 400); assert.equal(a.row('SELECT count(*) n FROM run').n, 0);
     const r = await settled(a.db, await plan(a, 1, { plan_model: 'gemini-3.8-flash', scout_model: 'gemini-3.5-flash-lite' })); assert.equal(r.model, 'gemini-3.8-flash, gemini-3.5-flash-lite'); await a.go(`/run/${r.id}/scout`, form(angle(1))); await settled(a.db, r.id);
     assert.deepEqual(f.asked.map((q) => [q.kind, /models\/([^:]+):/.exec(q.url)[1]]), [['plan', 'gemini-3.8-flash'], ['scout', 'gemini-3.5-flash-lite'], ['pick', 'gemini-3.8-flash']]); assert.equal(a.ai.status.planModel, 'gemini-3.5-flash-lite');
   });
-  await using({ env: { AI_BASE_URL: 'http://127.0.0.1:9/v1', AI_MODEL: 'one' }, before: people }, async (a) => assert.ok(!(await a.go('/search/1')).t.includes('Model for this search')));
+  await using({ env: { AI_BASE_URL: 'http://127.0.0.1:9/v1', AI_MODEL: 'one' }, before: people }, async (a) => assert.match((await a.go('/search/1')).t, /Model for this search[\s\S]*name="plan_effort"/)); // one model, but its effort can be picked
 });
 
 test('plan, review, edit, scout: the worker is free meanwhile, and only the approved angles are searched', async () => {

@@ -7,17 +7,19 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, runCli } from './cli-exec.mjs';
+import { CliError, asCliError, runCli } from './cli-exec.mjs';
 import { jsonOnly } from './validate.mjs';
 
 const GATE = fileURLToPath(new URL('./agy-gate.mjs', import.meta.url));
-const HELD_PER_JOB = 0.01, CHECK_MS = 15_000;
+const HELD_PER_JOB = 0.01, CHECK_MS = 15_000, PROBE_MS = 25_000, PROBE_AGE_MS = 15_000, MAX_LISTED = 50;
+/** The longest one question may take. A sign-in that ends sooner counts as run out. */
+export const LONGEST_MS = 15 * 60_000;
 /** agy models that hand the work to several agents, which means tools. */
 export const ORCHESTRATOR = /orchestrator/i;
 
 const SIGN_IN = { agy: 'agy', claude: 'claude auth login', codex: 'codex login' };
 const signIn = (c) => `Run "${SIGN_IN[c.provider]}" in a terminal, sign in with your subscription, then try again.`;
-/** What the user is told. The program's own words stay in the server log. */
+/** What the user is told. The program's own words are read to pick one of these and then dropped: not even the server log gets them. */
 const MESSAGES = {
   auth: (c) => `${c.label} is not signed in. ${signIn(c)}`,
   auth_unknown: (c) => `${c.label} did not confirm which account it uses, so nothing was sent. ${signIn(c)}`,
@@ -36,6 +38,7 @@ const MESSAGES = {
   timeout: (c) => `${c.label} took too long to answer. Try again.`,
   too_large: (c) => `${c.label} sent far more than an answer should hold, so it was stopped. Try again.`,
   policy: (c) => `${c.label} tried to use a tool that Gift Scout does not allow, so it was stopped. Try again.`,
+  no_models: (c) => `${c.label} offers no Gemini model on this subscription.`,
   gate: () => 'The check that keeps tools turned off did not work, so nothing was sent. The server log says why.',
   crashed: (c) => `${c.label} stopped unexpectedly. Try again. The server log says more.`,
 };
@@ -48,18 +51,20 @@ function classify(text) {
   if (/model\b.{0,120}(?:not (?:exist|found|supported|available)|no access)/i.test(text)) return 'model';
   return 'crashed';
 }
-const ended = ({ code, stderr }, said = '') => new CliError(classify(`${said}\n${stderr}`), `exit ${code}: ${said} ${stderr}`);
+const ended = ({ code, stderr }, said = '') => new CliError(classify(`${said}\n${stderr}`), `exit ${code}`);
+/** The name of a plan, for the log, when it looks like one. */
+const planName = (s) => (/^[\w.-]{1,120}$/.test(s) ? `signed in to "${s}"` : 'signed in to a plan with an unusual name');
 const event = (line) => { try { const e = JSON.parse(line); return e !== null && typeof e === 'object' ? e : {}; } catch { return {}; } }; // anything else it prints is not for us
 const readAll = async (io) => { let out = ''; io.onLine((line) => { out += `${line}\n`; }); io.end(); return { ...await io.closed, out }; };
 /** Runs a short question about the program itself. Whatever goes wrong with it counts as "unknown", never as fine. */
 const check = (run, args, unknown, more) => run({ timeoutMs: CHECK_MS, args, session: readAll, ...more })
-  .catch((e) => { throw ['stopped', 'not_found'].includes(e.code) ? e : new CliError(unknown, e.code); });
+  .catch((e) => { throw ['stopped', 'not_found'].includes(e.code) ? e : new CliError(unknown, asCliError(e).code); });
 
 // ---- before the first question ----
 /** What each program has to offer, going by its own help. */
 const OPTIONS = {
   agy: [['acp', '--help'], ['--include-default-customizations']],
-  claude: [['--help'], ['--tools', '--setting-sources', '--safe-mode', '--strict-mcp-config', '--mcp-config', '--permission-mode', '--permission-prompts', '--json-schema', '--no-session-persistence', '--disable-slash-commands']],
+  claude: [['--help'], ['--tools', '--setting-sources', '--safe-mode', '--strict-mcp-config', '--mcp-config', '--permission-mode', '--permission-prompts', '--json-schema', '--no-session-persistence', '--disable-slash-commands', '--effort']],
   codex: [['exec', '--help'], ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--disable', '--sandbox', '--output-schema', '--skip-git-repo-check', '--json']],
 };
 /** Is there a line that explains this option? A mention inside the text of another one, further to the right, does not count. */
@@ -89,6 +94,8 @@ function readRegular(file, ok = () => true) {
   const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try { const st = fstatSync(fd); if (!fine(st) || st.ino !== seen.ino || st.dev !== seen.dev) throw new Error('it changed while it was read'); return readFileSync(fd); } finally { closeSync(fd); }
 }
+/** A name from outside that is fit for a list, a command line and the database. */
+const isName = (s) => typeof s === 'string' && s.trim() === s && s !== '' && s.length <= 120 && !s.startsWith('-') && !/\p{Cc}/u.test(s);
 const homeOf = (env) => env.HOME || homedir(), isSet = (v) => ![undefined, null, ''].includes(v);
 
 const rules = (web) => (web ? '\n\nYour only tool is web search. You cannot run commands, read files or open pages in any other way. When a page cannot be opened, work from what the search results say.'
@@ -101,8 +108,8 @@ const proven = new Set();
 export function installGate(jobDir, web, gate = GATE) {
   if (!proven.has(gate)) {
     for (const [mode, name, want] of [['0', 'run_command', 'deny'], ['0', 'read_file', 'deny'], ['0', 'search_web', 'deny'], ['1', 'run_command', 'deny'], ['1', 'read_file', 'deny'], ['1', 'search_web', 'ask']]) {
-      let said; try { said = JSON.parse(execFileSync(process.execPath, [gate, mode], { input: JSON.stringify({ toolCall: { name } }), encoding: 'utf8', timeout: 10_000, env: {}, stdio: ['pipe', 'pipe', 'ignore'] })).decision; } catch (e) { throw new CliError('gate', `the tool gate does not run: ${e.message}`); }
-      if (said !== want) throw new CliError('gate', `the tool gate says ${said} to ${name} in mode ${mode}`);
+      let said; try { said = JSON.parse(execFileSync(process.execPath, [gate, mode], { input: JSON.stringify({ toolCall: { name } }), encoding: 'utf8', timeout: 10_000, env: {}, stdio: ['pipe', 'pipe', 'ignore'] })).decision; } catch { throw new CliError('gate', 'the tool gate does not run'); }
+      if (said !== want) throw new CliError('gate', `the tool gate does not say ${want} to ${name} in mode ${mode}`);
     }
     proven.add(gate);
   }
@@ -141,7 +148,10 @@ function createAgy({ c, run, env }) {
     return turn;
   }
 
-  async function talk(io, jobDir, { model: asked, system, user, schema, web }) {
+  // agy also lists other makers' models. Those are billed by use, outside the subscription and outside the quota read above.
+  const ours = (m) => isName(m?.name) && /^gemini-/i.test(m.modelId) && !ORCHESTRATOR.test(m.modelId) && !ORCHESTRATOR.test(m.name);
+  /** list: stop before any question, and return the names of the models on offer. */
+  async function talk(io, jobDir, { model: asked, system, user, schema, web, list }) {
     const waiting = new Map(), messages = [], tools = new Map(); let nextId = 0;
     const allowed = (name) => web && name === 'search_web';
     const send = (m) => io.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
@@ -160,12 +170,12 @@ function createAgy({ c, run, env }) {
           // An update may leave the name out, and then the one its call began with counts. A call that was only asked for, or refused, never ran.
           const first = tools.get(u.toolCallId) ?? u.name, name = u.name ?? first; tools.set(u.toolCallId, first);
           const ran = ![undefined, null, 'pending', 'failed'].includes(u.status);
-          if (ran && !(allowed(first) && allowed(name))) throw new CliError('policy', `${u.status}: ${name ?? u.title}`);
+          if (ran && !(allowed(first) && allowed(name))) throw new CliError('policy', 'a tool that is not allowed was started');
         }
       } else if (m.method && m.id !== undefined) send({ id: m.id, error: { code: -32601, message: 'Not supported' } });
       else if (waiting.has(m.id)) {
         const { resolve, reject } = waiting.get(m.id); waiting.delete(m.id);
-        if (m.error) { const said = `${m.error.message} ${JSON.stringify(m.error.data ?? '')}`; reject(new CliError(classify(said), said)); } else resolve(m.result);
+        if (m.error) { const said = `${m.error.message} ${JSON.stringify(m.error.data ?? '')}`; reject(new CliError(classify(said), `a request was refused, error ${Number(m.error.code)}`)); } else resolve(m.result);
       }
     });
     await call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'gift-scout', title: 'Gift Scout', version: '1.0.0' } });
@@ -173,36 +183,43 @@ function createAgy({ c, run, env }) {
     if (typeof sessionId !== 'string' || !sessionId) throw new CliError('crashed', 'no session id');
     const tier = session._meta?.antigravity?.tier?.id;
     if (typeof tier !== 'string' || !tier.trim()) throw new CliError('auth_unknown', 'no plan in the session');
-    if (!PLANS.test(tier)) throw new CliError('auth_plan', `signed in to "${tier}"`);
-    if (c.requireTier && !tier.toLowerCase().includes(c.requireTier.toLowerCase())) throw new CliError('tier', `signed in to "${tier}"`);
-    const model = session.models?.availableModels?.find((m) => m.name === asked || m.modelId === asked);
-    // agy also lists other makers' models. Those are billed by use, outside the subscription and outside the quota read above.
-    if (!model || !/^gemini-/i.test(model.modelId) || ORCHESTRATOR.test(model.modelId) || ORCHESTRATOR.test(model.name)) throw new CliError('model', model?.modelId ?? 'not in the list');
+    if (!PLANS.test(tier)) throw new CliError('auth_plan', planName(tier));
+    if (c.requireTier && !tier.toLowerCase().includes(c.requireTier.toLowerCase())) throw new CliError('tier', planName(tier));
+    const offered = Array.isArray(session.models?.availableModels) ? session.models.availableModels : [];
+    if (list) return offered.filter(ours).map((m) => m.name);
+    const model = offered.find((m) => m?.name === asked || m?.modelId === asked);
+    if (!model || !ours(model)) throw new CliError('model', model ? 'listed, but not one of the plan' : 'not in the list');
     await call('session/set_model', { sessionId, modelId: model.modelId });
     const done = await call('session/prompt', { sessionId, prompt: [{ type: 'text', text: `${system}${rules(web)}\n\n${user}${jsonOnly(schema)}` }] });
     const text = messages.map((m) => m.text.trim()).filter(Boolean).at(-1) ?? '';
-    if (done?.stopReason !== 'end_turn') throw new CliError(classify(text), `stopped: ${done?.stopReason} ${text}`);
+    if (done?.stopReason !== 'end_turn') throw new CliError(classify(text), 'stopped before the end of its turn');
     return text;
   }
-  return async (q) => {
-    const release = await admit(q.signal);
-    try {
-      return await run({
-        signal: q.signal, timeoutMs: q.timeoutMs, prepare: (jobDir) => { installGate(jobDir, q.web); return ['acp', '--include-default-customizations=false']; },
-        session: (io, jobDir) => Promise.race([talk(io, jobDir, q), io.closed.then((end) => { throw ended(end); })]),
-      });
-    } finally { release(); } // after run, and so after the last of its processes
+  const converse = (q) => run({
+    signal: q.signal, timeoutMs: q.timeoutMs, prepare: (jobDir) => { installGate(jobDir, q.web); return ['acp', '--include-default-customizations=false']; },
+    session: (io, jobDir) => Promise.race([talk(io, jobDir, q), io.closed.then((end) => { throw ended(end); })]),
+  });
+  return {
+    async ask(q) { const release = await admit(q.signal); try { return await converse(q); } finally { release(); } }, // after run, and so after the last of its processes
+    async detect(signal) {
+      checkSettings(env); await quotaLeft(signal); // there has to be a plan with limits. Whether enough is left is for each question to find out
+      const names = await converse({ list: true, web: false, signal, timeoutMs: CHECK_MS }); if (!names.length) throw new CliError('no_models');
+      return names.map((id) => ({ id, label: id }));
+    },
   };
 }
 
 // ---- claude: one message in, a stream of events out ----
 /** Its answer goes in through a tool of its own, and the rules say to use none, or only the search. */
 const CLAUDE_ANSWER = ' The one exception: hand in your answer with StructuredOutput.';
-const createClaude = ({ c, run }) => async ({ model, system, user, schema, web, signal, timeoutMs }) => {
+async function checkClaude(run, signal) {
   const { code, out } = await check(run, ['auth', 'status'], 'auth_unknown', { signal }), s = event(out); // what it says is never repeated: it holds an email address
   if (s.loggedIn === false) throw new CliError('auth');
   if (code !== 0 || s.loggedIn !== true) throw new CliError('auth_unknown', `exit ${code}`);
   if (s.authMethod !== 'claude.ai' || typeof s.subscriptionType !== 'string' || !s.subscriptionType) throw new CliError('auth_api');
+}
+const createClaude = ({ run }) => ({ detect: async (signal) => { await checkClaude(run, signal); return null; }, async ask({ model, effort, system, user, schema, web, signal, timeoutMs }) {
+  await checkClaude(run, signal);
   const allowed = ['StructuredOutput', ...(web ? ['WebSearch'] : [])];
   return run({
     signal, timeoutMs,
@@ -211,14 +228,14 @@ const createClaude = ({ c, run }) => async ({ model, system, user, schema, web, 
       ...(web ? ['--tools', 'WebSearch', '--allowedTools', 'WebSearch'] : ['--tools', '']), '--setting-sources', '', '--safe-mode', // the last two keep the user's own hooks, settings and CLAUDE.md files out
       '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
       '--no-session-persistence', '--disable-slash-commands', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--model', model,
-      ...(c.effort && !/haiku/i.test(model) ? ['--effort', c.effort] : [])],
+      ...(effort ? ['--effort', effort] : [])],
     async session(io) {
       let result, structured;
       io.onLine((line) => {
         const e = event(line), content = e.type === 'assistant' ? e.message?.content : null;
         for (const b of Array.isArray(content) ? content : []) {
           if (!/tool_use$/.test(b?.type)) continue;
-          if (!allowed.includes(b.name)) throw new CliError('policy', `${b.type}: ${b.name}`);
+          if (!allowed.includes(b.name)) throw new CliError('policy', 'a tool that is not allowed was started');
           if (b.name === 'StructuredOutput') structured = b.input;
         }
         if (e.type === 'result') result = e;
@@ -229,11 +246,12 @@ const createClaude = ({ c, run }) => async ({ model, system, user, schema, web, 
       return answer ? JSON.stringify(answer) : String(result.result ?? '');
     },
   });
-};
+} });
 
 // ---- codex: the question on stdin, a stream of events out ----
 const TOOLS_OFF = ['shell_tool', 'unified_exec', 'apps', 'browser_use', 'computer_use', 'image_generation', 'multi_agent'].flatMap((f) => ['--disable', f]); // the sandbox alone still lets it run commands
-const PRIVATE_HOME = 'codex-home', EXPIRY_MARGIN_MS = 10 * 60_000;
+const PRIVATE_HOME = 'codex-home', EXPIRY_MARGIN_MS = 10 * 60_000, codexVars = (jobDir) => ({ CODEX_HOME: path.join(jobDir, PRIVATE_HOME) });
+const codexHome = (env) => env.CODEX_HOME || path.join(homeOf(env), '.codex'), own = (st) => !process.getuid || (st.uid === process.getuid() && (st.mode & 0o077) === 0);
 /** One part of a token as the JSON object it has to be. Node skips what is not base64url, so only text that comes out the same again counts. */
 function tokenPart(part) {
   const bytes = Buffer.from(part, 'base64url'), o = JSON.parse(bytes.toString('utf8'));
@@ -253,28 +271,43 @@ function lastsUntil({ tokens }, time) {
  * AGENTS.md, which no option turns off. And what was checked is what is used, whatever happens to the original meanwhile.
  */
 function snapshotSignIn(env, jobDir, timeoutMs) {
-  const own = (st) => !process.getuid || (st.uid === process.getuid() && (st.mode & 0o077) === 0);
-  let bytes, auth; try { bytes = readRegular(path.join(env.CODEX_HOME || path.join(homeOf(env), '.codex'), 'auth.json'), own); auth = JSON.parse(bytes); } catch (e) { throw e.code === 'ENOENT' ? new CliError('auth_none') : new CliError('auth_file', e instanceof SyntaxError ? 'not JSON' : e.code ?? e.message); }
+  let bytes, auth; try { bytes = readRegular(path.join(codexHome(env), 'auth.json'), own); auth = JSON.parse(bytes); } catch (e) { throw e.code === 'ENOENT' ? new CliError('auth_none') : new CliError('auth_file', e instanceof SyntaxError ? 'not JSON' : e.code ?? 'not a regular file, or open to others'); }
   if (auth?.auth_mode === 'apikey' || isSet(auth?.OPENAI_API_KEY)) throw new CliError('auth_api');
   if (auth?.auth_mode !== 'chatgpt') throw new CliError('auth_unknown', 'auth.json does not say chatgpt');
   // A renewal in the copy would be thrown away with it, and could leave the original with a used-up token. So codex has to do that one at home.
   if (!lastsUntil(auth, Date.now() + timeoutMs + EXPIRY_MARGIN_MS)) throw new CliError('auth_old');
   const home = path.join(jobDir, PRIVATE_HOME); mkdirSync(home, { mode: 0o700 }); writeFileSync(path.join(home, 'auth.json'), bytes, { mode: 0o600, flag: 'wx' });
 }
-const createCodex = ({ run, env }) => async ({ model, system, user, schema, web, off, signal, timeoutMs }) => {
+/** What `codex login status` has to say. It answers on stderr. */
+function checkCodex({ code, out, stderr }) {
+  const said = `${out}\n${stderr}`;
+  if (/not logged in/i.test(said)) throw new CliError('auth');
+  if (/api key/i.test(said)) throw new CliError('auth_api');
+  if (code !== 0 || !/Logged in using ChatGPT/i.test(said)) throw new CliError('auth_unknown', `exit ${code}`);
+}
+/** The list codex keeps of what this account may use. Without a readable one, null: the names built in here count. Leaving the effort to codex goes with any of its levels. */
+function cachedModels(env) {
+  const levels = (list) => { const all = Array.isArray(list) ? list.map((l) => l?.effort).filter((e) => typeof e === 'string') : []; return all.length ? ['default', ...all] : []; };
+  try {
+    const { models } = JSON.parse(readRegular(path.join(codexHome(env), 'models_cache.json'), own));
+    const list = models.filter((m) => m?.visibility === 'list' && isName(m.slug)).map((m) => ({ id: m.slug, label: isName(m.display_name) ? m.display_name : m.slug, defaultEffort: m.default_reasoning_level, efforts: levels(m.supported_reasoning_levels) }));
+    return list.length ? list : null;
+  } catch { return null; }
+}
+const createCodex = ({ run, env }) => ({ async detect(signal) {
+  checkCodex(await run({ signal, timeoutMs: CHECK_MS, session: readAll, vars: codexVars, prepare(jobDir) { snapshotSignIn(env, jobDir, LONGEST_MS); return ['login', 'status']; } }));
+  return cachedModels(env);
+}, async ask({ model, effort, system, user, schema, web, off, signal, timeoutMs }) {
   const allowed = ['agent_message', 'reasoning', ...(web ? ['web_search'] : [])];
   return run({
-    signal, timeoutMs, vars: (jobDir) => ({ CODEX_HOME: path.join(jobDir, PRIVATE_HOME) }),
+    signal, timeoutMs, vars: codexVars,
     async prepare(jobDir, step) {
       snapshotSignIn(env, jobDir, timeoutMs);
-      const { code, out, stderr } = await check(step, ['login', 'status'], 'auth_unknown'), said = `${out}\n${stderr}`; // it answers on stderr
-      if (/not logged in/i.test(said)) throw new CliError('auth');
-      if (/api key/i.test(said)) throw new CliError('auth_api');
-      if (code !== 0 || !/Logged in using ChatGPT/i.test(said)) throw new CliError('auth_unknown', `exit ${code}`);
+      checkCodex(await check(step, ['login', 'status'], 'auth_unknown'));
       const file = path.join(jobDir, 'schema.json'); writeFileSync(file, JSON.stringify(schema), { mode: 0o600 });
       return ['exec', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', ...TOOLS_OFF, ...off.flatMap((f) => ['--disable', f]), '--sandbox', 'read-only', '-c', `web_search="${web ? 'live' : 'disabled'}"`, '-c', 'mcp_servers={}',
         '-c', 'project_doc_max_bytes=0', // no AGENTS.md from the folders above this one either
-        '-C', jobDir, '-m', model, '--json', '--output-schema', file, '-'];
+        ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), '-C', jobDir, '-m', model, '--json', '--output-schema', file, '-'];
     },
     async session(io) {
       let answer = '', words = '', completed = false, failed = false;
@@ -285,7 +318,7 @@ const createCodex = ({ run, env }) => async ({ model, system, user, schema, web,
         if (type === 'error' || type === 'turn.failed') words = String(error?.message ?? message ?? words);
         // An "error" item is only a notice, such as a slower connection being used. Everything else that is not allowed is a tool.
         else if (item?.type === 'error') words = String(item.message ?? words);
-        else if (item && !allowed.includes(item.type)) throw new CliError('policy', `${type}: ${item.type}`);
+        else if (item && !allowed.includes(item.type)) throw new CliError('policy', 'a tool that is not allowed was started');
         else if (type === 'item.completed' && item?.type === 'agent_message') answer = String(item.text ?? '');
       });
       io.end(`${system}${rules(web)}\n\n${user}`);
@@ -293,11 +326,47 @@ const createCodex = ({ run, env }) => async ({ model, system, user, schema, web,
       return answer;
     },
   });
-};
+} });
 
 const CLIS = { agy: createAgy, claude: createClaude, codex: createCodex };
-/** Returns ask({ model, system, user, schema, web, signal, timeoutMs }), which resolves to the answer as text and fails with a CliError. */
+/**
+ * Returns ask({ model, effort, system, user, schema, web, signal, timeoutMs }), which resolves to the answer as text and fails with a CliError.
+ * ask.detect(signal) goes through the same checks without a question, and resolves to the models the program lists, or null when it lists none.
+ */
 export function createCli({ c, dataDir, env }) {
-  const run = (o) => runCli({ dataDir, bin: c.bin, env, ...o }), ask = CLIS[c.provider]({ c, run, env });
-  return async (q) => { if (q.signal?.aborted) throw new CliError('stopped'); return ask({ ...q, ...await probe(c, run) }); };
+  const run = (o) => runCli({ dataDir, bin: c.bin, env, ...o }), cli = CLIS[c.provider]({ c, run, env });
+  return Object.assign(async (q) => { if (q.signal?.aborted) throw new CliError('stopped'); return cli.ask({ ...q, ...await probe(c, run) }); },
+    { detect: async (signal) => { await probe(c, run); return cli.detect(signal); } });
+}
+/**
+ * Which of these programs are here and signed in to a subscription: { probe, last }. Only looks: no question is ever sent, and a question goes through every check again.
+ * clis is a Map of provider to { c, ask }. A result is { provider, label, connected, code, error, models, at }, all of it fit to show.
+ */
+export function createDetector(clis, { log = () => {}, now = Date.now, timeoutMs = PROBE_MS } = {}) {
+  const seen = new Map(), busy = new Map();
+  async function look(provider) {
+    const { c, ask } = clis.get(provider), signal = AbortSignal.timeout(timeoutMs), result = { provider, label: c.label, connected: false, code: '', error: '', models: null };
+    try {
+      const late = new Promise((_, no) => { signal.addEventListener('abort', () => no(new CliError('timeout')), { once: true }); }), models = await Promise.race([ask.detect(signal), late]);
+      Object.assign(result, { connected: true, models: models?.slice(0, MAX_LISTED) ?? null });
+    } catch (e) {
+      const { code, detail } = asCliError(e);
+      Object.assign(result, { code, error: cliMessage(code, c) });
+      if (detail && code !== 'not_found' && seen.get(provider)?.code !== code) log(`${c.label} is not connected (${code}): ${detail}`); // once, not on every page
+    }
+    seen.set(provider, Object.freeze({ ...result, at: now() })); return seen.get(provider);
+  }
+  return {
+    /** What was found last, or undefined. One that is not connected is only true for a moment: the user may be signing in right now. */
+    last: (provider) => { const r = seen.get(provider); return r && !r.connected && now() - r.at >= PROBE_AGE_MS ? undefined : r; },
+    /** only: these providers, all by default. fresh: look now, whatever is known. maxAgeMs: how old a connected one may be. One look at a time per program. */
+    async probe({ only = [...clis.keys()], fresh = false, maxAgeMs = PROBE_AGE_MS } = {}) {
+      if (fresh) resetProbes();
+      return Promise.all(only.filter((p) => clis.has(p)).map((p) => {
+        if (busy.has(p)) return busy.get(p);
+        const r = seen.get(p); if (r && !fresh && now() - r.at < (r.connected ? maxAgeMs : PROBE_AGE_MS)) return r;
+        const looking = look(p).finally(() => busy.delete(p)); busy.set(p, looking); return looking;
+      }));
+    },
+  };
 }

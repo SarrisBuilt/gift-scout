@@ -1,40 +1,68 @@
 // The only file that talks to an AI. Two ways in: a provider's API with plain fetch on the user's own key, where every
 // request is counted against the monthly limit before it is sent, or a CLI on the user's own subscription (cli-providers.mjs).
 // Every answer is checked against its schema, whichever way it came.
-import { CliError } from './cli-exec.mjs';
-import { ORCHESTRATOR, cliMessage, createCli } from './cli-providers.mjs';
-import { MAX_SEARCHES, actualUsd, estimateUsd } from './pricing.mjs';
+import { asCliError } from './cli-exec.mjs';
+import { LONGEST_MS, ORCHESTRATOR, cliMessage, createCli, createDetector } from './cli-providers.mjs';
+import { MAX_SEARCHES, actualUsd, estimateUsd, roomFor } from './pricing.mjs';
 import { jsonOnly, providerSchema, validate } from './validate.mjs';
 
+/** Every effort level there is, lowest first. default leaves it to the provider: then nothing about it is sent. */
+export const EFFORTS = ['default', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const TO_HIGH = ['default', 'low', 'medium', 'high'], TO_XHIGH = [...TO_HIGH, 'xhigh'], TO_MAX = [...TO_XHIGH, 'max'];
+/** The Claude models by their full names, which the CLI takes too. */
+const CLAUDE = { 'claude-sonnet-4-6': [...TO_HIGH, 'max'], 'claude-haiku-4-5': [], 'claude-sonnet-5-5': TO_MAX, 'claude-opus-5-5': TO_MAX, 'claude-sonnet-5-6': TO_MAX, 'claude-opus-5-6': TO_MAX };
 /**
  * plan and scout are the default models, models the others on offer in Settings. pricing.mjs has a price for each one that is paid per use.
+ * efforts are the levels of each model we know, custom those of any other one: no guesses there, so AI_CUSTOM_EFFORTS has to name them. standard is the level of a model that does not start at default.
+ * family tells whose a model name is, for a setting that does not say which CLI it is for.
  * detect is the setting that says this provider is in use. Without one it is a program on this machine, used only when it is asked for by name.
  */
 const PROVIDERS = {
-  gemini: { label: 'Google Gemini', detect: 'GEMINI_API_KEY', endpoint: 'https://generativelanguage.googleapis.com', plan: 'gemini-3.5-flash-lite', scout: 'gemini-3.5-flash-lite', models: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'] },
-  openai: { label: 'OpenAI', detect: 'OPENAI_API_KEY', endpoint: 'https://api.openai.com', plan: 'gpt-6-luna', scout: 'gpt-6-luna', models: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol'] },
-  anthropic: { label: 'Anthropic', detect: 'ANTHROPIC_API_KEY', endpoint: 'https://api.anthropic.com', plan: 'claude-sonnet-4-6', scout: 'claude-haiku-4-5', models: ['claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-sonnet-5-5', 'claude-opus-5-5'] },
+  gemini: { label: 'Google Gemini', detect: 'GEMINI_API_KEY', endpoint: 'https://generativelanguage.googleapis.com', plan: 'gemini-3.5-flash-lite', scout: 'gemini-3.5-flash-lite', models: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'], efforts: { 'gemini-3.5-flash-lite': ['default', 'minimal', 'low', 'medium', 'high'], 'gemini-3.8-flash': TO_HIGH }, custom: ['default'] },
+  openai: { label: 'OpenAI', detect: 'OPENAI_API_KEY', endpoint: 'https://api.openai.com', plan: 'gpt-6-luna', scout: 'gpt-6-luna', models: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol'], efforts: { 'gpt-6-luna': TO_XHIGH, 'gpt-6.1-terra': TO_XHIGH, 'gpt-6.2-sol': TO_XHIGH }, custom: ['default'] },
+  anthropic: { label: 'Anthropic', detect: 'ANTHROPIC_API_KEY', endpoint: 'https://api.anthropic.com', plan: 'claude-sonnet-4-6', scout: 'claude-haiku-4-5', models: Object.keys(CLAUDE), efforts: CLAUDE, custom: ['default'] },
   // No default model: only the person running the server knows what it serves.
-  'openai-compatible': { label: 'OpenAI-compatible server', detect: 'AI_BASE_URL', plan: '', scout: '', models: [] },
-  agy: { label: 'Antigravity CLI', plan: 'Gemini Helium (High)', scout: 'Gemini Helium (High)', models: ['Gemini Helium (High)', 'Gemini Helium (Medium)', 'Gemini Neon (Medium)', 'Gemini Neon (High)', 'Gemini Carbon (Medium)'] },
-  claude: { label: 'Claude CLI', plan: 'sonnet', scout: 'sonnet', models: ['sonnet', 'opus', 'haiku'] },
-  codex: { label: 'Codex CLI', plan: 'gpt-6-astra', scout: 'gpt-6-astra', models: ['gpt-6-astra', 'gpt-5.6-luna'] },
+  'openai-compatible': { label: 'OpenAI-compatible server', detect: 'AI_BASE_URL', plan: '', scout: '', models: [], efforts: {}, custom: TO_XHIGH },
+  // live: the program says which models it has. The effort of an agy model is part of its name.
+  agy: { label: 'Antigravity CLI', live: true, efforts: {}, custom: [], family: /^gemini[ -].*(?:low|medium|high)\)?$/i, plan: 'Gemini Helium (High)', scout: 'Gemini Helium (High)', models: ['Gemini Helium (High)', 'Gemini Helium (Medium)', 'Gemini Neon (Medium)', 'Gemini Neon (High)', 'Gemini Carbon (Medium)'] },
+  claude: { label: 'Claude CLI', plan: 'sonnet', scout: 'sonnet', models: ['sonnet', 'opus', 'haiku'], efforts: { sonnet: TO_MAX, opus: TO_MAX, haiku: [], ...CLAUDE }, custom: ['default'], standard: { sonnet: 'high', opus: 'high' }, family: /claude|sonnet|opus|haiku|fable/i },
+  codex: { label: 'Codex CLI', live: true, plan: 'gpt-6-astra', scout: 'gpt-6-astra', models: ['gpt-6-astra', 'gpt-5.6-luna'], efforts: { 'gpt-6-astra': [...TO_MAX, 'ultra'], 'gpt-5.6-luna': TO_MAX }, custom: ['default'], standard: { 'gpt-6-astra': 'medium', 'gpt-5.6-luna': 'medium' }, family: /gpt|codex|^o\d/i },
 };
 const NAMES = Object.keys(PROVIDERS), API = NAMES.filter((p) => PROVIDERS[p].detect), CLI = NAMES.filter((p) => !PROVIDERS[p].detect);
 const ALIASES = { compatible: 'openai-compatible', local: 'openai-compatible', antigravity: 'agy', 'claude-cli': 'claude', 'codex-cli': 'codex' };
-const OUTPUT_MODES = ['auto', 'json_schema', 'json_object', 'prompt'], EFFORTS = ['low', 'medium', 'high', 'max'], MAX_MODELS = 20;
-export const NOT_CONFIGURED = 'AI is not set up. Add one provider key to .env (for example GEMINI_API_KEY), or set AI_PROVIDER to agy, claude or codex to use that CLI on your subscription, and restart Gift Scout.';
-const PICK_ONE = 'Multiple AI providers are configured. Pick a default provider in Settings, or set AI_PROVIDER in .env.';
+const OUTPUT_MODES = ['auto', 'json_schema', 'json_object', 'prompt'], MAX_MODELS = 50;
+export const NOT_CONFIGURED = 'AI is not set up. Turn on a connected subscription in Settings, or add one provider key to .env (for example GEMINI_API_KEY) and restart Gift Scout.';
+const PICK_ONE = 'Multiple AI providers are configured. Pick a default provider in Settings, or set AI_PROVIDER in .env.', PICK_FIRST = 'No default AI provider is picked yet. Pick one in Settings.';
+const turnedOff = (label) => `${label} is turned off in Settings, so nothing was sent. Turn it on there, or pick another provider.`;
 
 const modeOf = (provider) => (CLI.includes(provider) ? 'subscription' : 'api');
 /** What the model settings of one provider start with, such as AGY in AGY_MODEL. */
 const prefixOf = (provider) => (provider === 'openai-compatible' ? 'COMPATIBLE' : provider.toUpperCase());
 /** The setting that adds models to a provider's list, whatever else is set up. */
 export const modelsSetting = (provider) => `${prefixOf(provider)}_MODELS`;
-const KINDS_OF_MODEL = ['MODEL', 'PLAN_MODEL', 'SCOUT_MODEL', 'MODELS'];
+const KINDS_OF_MODEL = ['MODEL', 'PLAN_MODEL', 'SCOUT_MODEL', 'MODELS', 'EFFORT', 'CUSTOM_EFFORTS'];
+/** One model as Settings offers it: { id, label, efforts, defaultEffort, source }. efforts is empty when there is nothing to choose, and defaultEffort with it. customEfforts: for a model we do not know, from .env. */
+function capability({ provider, customEfforts }, id, source) {
+  const p = PROVIDERS[provider], efforts = Object.hasOwn(p.efforts, id) ? p.efforts[id] : customEfforts;
+  return Object.freeze({ id, label: id, efforts: Object.freeze([...efforts]), defaultEffort: p.standard?.[id] ?? efforts[0] ?? '', source });
+}
+/** Can a model of this name be meant for this CLI? One that looks like none of them could be for any, except agy, whose names all look alike. A name that no CLI can take is not sorted out here but reported. */
+const fits = (provider, name) => badName(name, true) || PROVIDERS[provider].family.test(name) || (provider !== 'agy' && !CLI.some((p) => PROVIDERS[p].family.test(name)) && !/^gemini/i.test(name));
+/** val for a CLI that .env does not name. Then the general settings may be meant for another one, so only what this one can use of them counts. */
+function fitting(val, provider) {
+  const { efforts, custom } = PROVIDERS[provider], levels = [custom, ...Object.values(efforts)].flat();
+  return (k) => {
+    const v = val(k); if (!v || !/^AI_/.test(k)) return v;
+    if (/_CUSTOM_EFFORTS$/.test(k)) return custom.length ? v : '';
+    if (/_EFFORT$/.test(k)) return EFFORTS.includes(v.toLowerCase()) && !levels.includes(v.toLowerCase()) ? '' : v;
+    return /_MODELS$/.test(k) ? v.split(',').map((s) => s.trim()).filter((s) => s && fits(provider, s)).join() : fits(provider, v) ? v : '';
+  };
+}
 
 /**
- * Reads the AI settings: { state, error, secrets, subscriptions, apis, defaultRoute }. subscriptions and apis hold what is set up, by provider.
+ * Reads the AI settings: { state, error, secrets, clis, subscriptions, apis, defaultRoute, needsSub }. subscriptions and apis hold what is set up, by provider.
+ * needsSub is what to say while no subscription is on, when AI_MODE asks for one that .env does not name: Settings may have one. Until then no API is the default. One can only be picked.
+ * clis holds every CLI there is, because Settings can turn on one that .env does not ask for. One with a setting that cannot be used is { provider, label, error } there.
  * A route is one provider and the way to it, written mode:provider, such as subscription:agy. defaultRoute is empty when there are several and
  * nothing says which: then Settings has to, because a guess could spend something that was not chosen.
  * api, subscription and defaultMode are the same facts for a setup with one of each; api and subscription are null when there is none, or more than one.
@@ -45,7 +73,7 @@ export function readAiConfig(env = process.env) {
   const list = (k) => [...new Set(val(k).toLowerCase().split(',').map((s) => alias(s.trim())).filter(Boolean))];
   // Every key, also those of providers not in use, so that none can end up in a message.
   const secrets = ['GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'AI_API_KEY'].map(val).filter(Boolean);
-  const invalid = (error) => ({ state: 'invalid', error, secrets, subscriptions: {}, apis: {}, defaultRoute: '', api: null, subscription: null, defaultMode: '' });
+  const invalid = (error) => ({ state: 'invalid', error, secrets, clis: {}, subscriptions: {}, apis: {}, defaultRoute: '', needsSub: '', api: null, subscription: null, defaultMode: '' });
 
   const provider = named('AI_PROVIDER'), legacy = val('CLAUDE_CLI_ENABLED') === '1', only = CLI.includes(provider), sub = named('AI_SUB_PROVIDER'), subList = list('AI_SUB_PROVIDERS'), apiList = list('AI_API_PROVIDERS');
   if (provider && !NAMES.includes(provider)) return invalid(`AI_PROVIDER in .env is not a known provider. Use one of: ${NAMES.join(', ')}.`);
@@ -69,18 +97,21 @@ export function readAiConfig(env = process.env) {
     const k = names.length > 1 && KINDS_OF_MODEL.map((kind) => `${prefix}_${kind}`).find(val);
     if (k) return invalid(`${k} in .env does not say which provider it is for, and more than one is set up. Use ${names.map((p) => k.replace(prefix, prefixOf(p))).join(', ')} instead.`);
   }
-  const apis = {}, subscriptions = {};
+  const apis = {}, subscriptions = {}, all = {};
   for (const p of apiNames) { const c = readApi(val, p, { listed: apiList.length > 0, single: apiNames.length === 1 }); if (c.error) return invalid(c.error); apis[p] = c; }
-  for (const p of clis) {
+  for (const p of new Set([...clis, ...CLI])) {
+    const asks = clis.includes(p);
     // Until AI_SUB_PROVIDERS came, the general settings won over CLAUDE_PLAN_MODEL and CLAUDE_SCOUT_MODEL. A .env from then keeps its models.
-    const own = prefixOf(p), shared = clis.length > 1 ? [] : ['AI_SUB', ...(only && !apiNames.length ? ['AI'] : [])];
-    const c = readCli(val, p, p === 'claude' && !subList.length ? [...shared, own] : [own, ...shared]); if (c.error) return invalid(c.error); subscriptions[p] = c;
+    // Without any CLI in .env they are for the one that Settings turns on.
+    const own = prefixOf(p), shared = clis.length > 1 || (clis.length && !asks) ? [] : ['AI_SUB', ...((only || !clis.length) && !apiNames.length ? ['AI'] : [])];
+    const c = readCli(asks ? val : fitting(val, p), p, asks && p === 'claude' && !subList.length ? [...shared, own] : [own, ...shared]); if (c.error && asks) return invalid(c.error);
+    all[p] = c.error ? { provider: p, label: PROVIDERS[p].label, error: c.error } : c; if (asks) subscriptions[p] = c;
   }
 
   const routes = [...clis, ...apiNames].map((p) => ({ key: `${modeOf(p)}:${p}`, mode: modeOf(p) })), has = (key) => routes.some((r) => r.key === key);
   const mode = val('AI_MODE').toLowerCase(), inMode = routes.filter((r) => r.mode === mode);
   if (!['', 'api', 'subscription'].includes(mode)) return invalid('AI_MODE in .env is not valid. Use api or subscription, or leave it empty.');
-  if (mode === 'subscription' && !inMode.length) return invalid('AI_MODE is subscription, but no subscription CLI is set up. Set AI_SUB_PROVIDER in .env to agy, claude or codex, or remove AI_MODE.');
+  const needsSub = mode === 'subscription' && !inMode.length ? 'AI_MODE in .env is subscription, but no subscription is turned on, so nothing was sent. Turn one on in Settings, or pick another provider there.' : '';
   if (mode === 'api' && !inMode.length) return invalid(`AI_MODE is api, but ${only ? 'AI_PROVIDER names a subscription CLI' : 'no AI provider key is set'}. Set up an API in .env or remove AI_MODE.`);
   // Without the two lists, AI_PROVIDER has a second job: saying which of several keys to use. AI_MODE=subscription next to that is no contradiction.
   const picksKey = !only && mode === 'subscription' && !subList.length && !apiList.length, first = provider && !picksKey ? `${modeOf(provider)}:${provider}` : '';
@@ -93,17 +124,18 @@ export function readAiConfig(env = process.env) {
     if (mode && m !== mode) return invalid(`AI_DEFAULT_ROUTE is ${wanted}, but AI_MODE is ${mode}. Remove one of them from .env.`);
     if (provider && wanted !== `${modeOf(provider)}:${provider}`) return invalid(`AI_DEFAULT_ROUTE is ${wanted}, but AI_PROVIDER is ${provider}. Remove one of them from .env.`);
   }
-  const defaultRoute = routes.length === 1 ? routes[0].key : wanted || first || (mode ? (inMode.length === 1 ? inMode[0].key : '')
+  const defaultRoute = needsSub ? '' : routes.length === 1 ? routes[0].key : wanted || first || (mode ? (inMode.length === 1 ? inMode[0].key : '')
     : !subList.length && !apiList.length && clis.length === 1 && apiNames.length === 1 ? `api:${apiNames[0]}` : '');
   const sole = (o) => (Object.keys(o).length === 1 ? Object.values(o)[0] : null);
-  return { state: routes.length ? 'ready' : 'disabled', error: '', secrets, subscriptions, apis, defaultRoute, api: sole(apis), subscription: sole(subscriptions), defaultMode: defaultRoute.split(':')[0] };
+  return { state: routes.length ? 'ready' : 'disabled', error: '', secrets, clis: all, subscriptions, apis, defaultRoute, needsSub, api: sole(apis), subscription: sole(subscriptions), defaultMode: defaultRoute.split(':')[0] };
 }
-/** The models of one provider: { planModel, scoutModel, models } or { error }. prefixes: what the settings that count start with, the first one that is filled in wins. */
+/** To a program, a name that starts with a dash would be an option. */
+const badName = (m, cli) => m.length > 120 || /\p{Cc}/u.test(m) || (cli && m.startsWith('-'));
+/** The models of one provider: { planModel, scoutModel, models, effort, customEfforts } or { error }. effort is empty when .env names none. prefixes: what the settings that count start with, the first one that is filled in wins. */
 function readModels(val, provider, prefixes) {
   const [plan, scout] = ['PLAN', 'SCOUT'].map((kind) => prefixes.flatMap((p) => [`${p}_${kind}_MODEL`, `${p}_MODEL`])), more = prefixes.map((p) => `${p}_MODELS`);
   const p = PROVIDERS[provider], cli = !p.detect, split = (k) => val(k).split(',').map((s) => s.trim()).filter(Boolean);
-  // To a program, a name that starts with a dash would be an option.
-  const bad = (m) => m.length > 120 || /\p{Cc}/u.test(m) || (cli && m.startsWith('-'));
+  const bad = (m) => badName(m, cli);
   const set = [...new Set([...plan, ...scout])].map((k) => [k, val(k) ? [val(k)] : []]).concat(more.map((k) => [k, split(k)]));
   for (const [k, names] of set) {
     if (names.some(bad)) return { error: `${k} in .env must be ${more.includes(k) ? 'model names' : 'a model name'} of 120 characters or less${more.includes(k) ? ', separated by commas' : ''}${cli ? ', not starting with a dash' : ''}.` };
@@ -112,7 +144,14 @@ function readModels(val, provider, prefixes) {
   const first = (keys) => keys.map(val).find(Boolean), planModel = first(plan) ?? p.plan, scoutModel = first(scout) ?? p.scout;
   const models = [...new Set([planModel, scoutModel, ...p.models, ...set.flatMap(([, names]) => names)].filter(Boolean))];
   if (models.length > MAX_MODELS) return { error: `${more.filter(val).join(' and ')} in .env makes the list too long. Settings can offer ${MAX_MODELS} models in all, its own included.` };
-  return { planModel, scoutModel, models };
+  // The provider's own list comes first here, whatever the order of the others.
+  const lists = [...new Set([prefixOf(provider), ...prefixes])].map((x) => [`${x}_CUSTOM_EFFORTS`, split(`${x}_CUSTOM_EFFORTS`).map((e) => e.toLowerCase())]).filter(([, list]) => list.length);
+  const efforts = prefixes.map((x) => [`${x}_EFFORT`, val(`${x}_EFFORT`).toLowerCase()]).filter(([, e]) => e), named = (lists[0] ?? efforts[0])?.[0];
+  if (named && provider === 'agy') return { error: `${named} in .env cannot be used: with ${p.label} the effort is part of the model name, such as ${p.plan}. Remove it.` };
+  const odd = lists.find(([, list]) => !list.every((e) => EFFORTS.includes(e)))?.[0]; if (odd) return { error: `${odd} in .env is not valid. Use any of: ${EFFORTS.join(', ')}, separated by commas.` };
+  const customEfforts = lists.length ? EFFORTS.filter((e) => e === 'default' || lists[0][1].includes(e)) : p.custom, levels = EFFORTS.filter((e) => [customEfforts, ...Object.values(p.efforts)].some((list) => list.includes(e)));
+  const wrong = efforts.find(([, e]) => !levels.includes(e))?.[0]; if (wrong) return { error: `${wrong} in .env is not valid. Use one of: ${levels.join(', ')}, or leave it empty.` };
+  return { planModel, scoutModel, models, effort: efforts[0]?.[1] ?? '', customEfforts };
 }
 /** A program name to look up in PATH, or a full path. No shell ever sees it, and nothing that would mean something to one is accepted. */
 const isBinary = (s) => !/[\s\p{Cc}"'`$&|;<>()[\]{}*?!~#%^\\]/u.test(s) && !s.startsWith('-') && (!s.includes('/') || s.startsWith('/'));
@@ -122,11 +161,7 @@ function readCli(val, provider, prefixes) {
   if (error) return { error };
   const setting = `${provider.toUpperCase()}_BIN`, c = { mode: 'subscription', provider, label: PROVIDERS[provider].label, web: true, endpoint: '', bin: val(setting) || provider, ...models };
   if (!isBinary(c.bin)) return { error: `${setting} in .env must be a command name, such as ${provider}, or a full path, without spaces or special characters.` };
-  if (provider === 'claude') {
-    const effort = val('CLAUDE_EFFORT').toLowerCase();
-    return effort && !EFFORTS.includes(effort) ? { error: `CLAUDE_EFFORT in .env is not valid. Use one of: ${EFFORTS.join(', ')}, or leave it empty.` } : { ...c, effort };
-  }
-  if (provider === 'codex') return c;
+  if (provider !== 'agy') return c;
   const quotaReserve = Number(val('AGY_QUOTA_RESERVE') || 0.03), requireTier = val('AGY_REQUIRE_TIER');
   if (!(quotaReserve >= 0 && quotaReserve <= 0.95)) return { error: 'AGY_QUOTA_RESERVE in .env must be a share from 0 to 0.95, like 0.03. 0 turns the check off.' };
   if (requireTier.length > 120 || /\p{Cc}/u.test(requireTier)) return { error: 'AGY_REQUIRE_TIER in .env must be a plan name of 120 characters or less.' };
@@ -154,7 +189,7 @@ function readApi(val, provider, { listed, single }) {
   return { ...c, apiKey: val('AI_API_KEY'), baseUrl, endpoint: baseUrl, outputMode };
 }
 
-/** code: not_configured | stopped | provider. A message is always fit to show. */
+/** code: not_configured | turned_off | stopped | provider. A message is always fit to show. */
 export class AiError extends Error { constructor(message, code = 'provider') { super(message); this.code = code; } }
 
 const NAMES_FORMAT = /response[ _]?(?:format|mime|json|schema)|json_schema|json_object|json mode|structured output|controlled generation|application\/json/i;
@@ -170,40 +205,92 @@ export function parseJson(text) {
   return undefined;
 }
 
+/** What to look for in words that are not ours, and what to put there. In this order: a token before the path or the address it may be a part of. */
+const PRIVATE = [
+  [/(access|refresh|id)_?token\\*["']?\s*(?:[:=]|%3D)\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\\*["']?[^\s"',;&})\\]+)/gi, '$1_token=[hidden]'],
+  [/\bBearer\s+\S+/gi, '[hidden]'], [/eyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?/g, '[hidden]'], [/\b(?:sk-|AIza|ya29\.)[\w*.-]+/g, '[hidden]'],
+  [/:\/\/[^\s/@]+@/g, '://[hidden]@'], [/[^\s/@<>()[\]"'`,;:=]+@[^\s/@<>()[\]"'`,;:=]+\.[^\s/@<>()[\]"'`,;:=]+/g, '[email]'],
+  [/file:\/\/[^\s"'`<>]+/gi, '[path]'], [/(["'`])(?:~?\/[^/\n]+\/|[A-Za-z]:[\\/])(?:(?!\1).)*\1/g, '[path]'],
+  [/(?:\b[A-Za-z]:[\\/]|\\\\[\w.-]+\\)[^\s"'`<>|]*(?: [^\s"'`<>|\\]+\\[^\s"'`<>|]*)*/g, '[path]'],
+  [/https?:\/\/[^\s"'`<>]+|~\/[^\s"'`<>:;,|)]+|(?<![\w/])\/[^\s"'`<>:;,|)/]+\/[^\s"'`<>:;,|)]*/gi, (m) => (/^https?:/i.test(m) ? m : '[path]')], // an address stays readable
+];
+
 /** A CLI search looks at many results one after the other, so it gets longer than an API call. */
-const CLI_MS = { scout: 15 * 60_000, other: 5 * 60_000 };
+const CLI_MS = { scout: LONGEST_MS, other: 5 * 60_000 };
 
 /**
- * savedRoute(), savedMode() (from before there could be several providers of a kind) and savedModel(kind, mode, provider) are the choices made on the
- * Settings page, or null. Asked for every time, so a change there needs no restart.
- * env is what a CLI may get a few harmless variables from, never a key. log gets a CLI's own words when it fails.
+ * savedRoute(), savedMode() (from before there could be several providers of a kind), savedModel(kind, mode, provider), savedEffort(kind, route) and savedSub(provider)
+ * ('1' on, '0' off) are the choices made on the Settings page, or null. Asked for every time, so a change there needs no restart.
+ * env is what a CLI may get a few harmless variables from, never a key. log gets a line when a CLI fails, without the CLI's own words.
  */
-export function createAi({ config, spend, dataDir, env = process.env, savedRoute = () => null, savedMode = () => null, savedModel = () => null, fetchImpl = (...a) => fetch(...a), log = console.error }) {
-  const routesByKey = new Map([...Object.values(config.subscriptions), ...Object.values(config.apis)].map((c) => [`${c.mode}:${c.provider}`, c]));
-  const clis = new Map(Object.values(config.subscriptions).map((c) => [c.provider, createCli({ c, dataDir, env })]));
+export function createAi({ config, spend, dataDir, env = process.env, savedRoute = () => null, savedMode = () => null, savedModel = () => null, savedEffort = () => null, savedSub = () => null, fetchImpl = (...a) => fetch(...a), log = console.error }) {
+  const clis = new Map(Object.values(config.clis).filter((c) => !c.error).map((c) => [c.provider, { c, ask: createCli({ c, dataDir, env }) }]));
+  const detector = createDetector(clis, { log: (s) => log(safeText(s)) });
+  const keyOf = (c) => `${c.mode}:${c.provider}`, inEnv = [...Object.values(config.subscriptions), ...Object.values(config.apis)].map(keyOf);
+  /** The one rule on which subscriptions may be used: what was said in Settings counts, on or off, and .env only while nothing was. */
+  const isOn = (provider) => { const s = savedSub(provider); return s === null ? Object.hasOwn(config.subscriptions, provider) : s === '1'; };
+  const subsOn = () => [...clis.values()].map(({ c }) => c).filter((c) => isOn(c.provider)), usable = () => [...subsOn(), ...Object.values(config.apis)], find = (key) => usable().find((c) => keyOf(c) === key);
+  /** Said about a route that Settings turned off, or turned on while a setting of its CLI cannot be used. Else empty. */
+  const offNote = (key) => { const p = CLI.find((x) => key === `subscription:${x}`); return !p || savedSub(p) === null ? '' : isOn(p) ? config.clis[p]?.error ?? '' : turnedOff(PROVIDERS[p].label); };
+  /** Why a CLI cannot be used right now, when that is known. Empty means nothing speaks against it, not that it works: every question finds out for itself. */
+  const offline = (c) => { const r = c.mode === 'subscription' ? detector.last(c.provider) : null; return r && !r.connected ? r.error : ''; };
+  /** What is on offer: the list the program gave when there is one, else the one built in, and always the names from .env. */
+  function modelsOf(c) {
+    const p = PROVIDERS[c.provider], live = detector.last(c.provider)?.models, known = (id) => p.models.includes(id);
+    if (!p.live || !live) return c.models.map((id) => capability(c, id, known(id) ? 'catalog' : 'env'));
+    const listed = live.map((m) => {
+      const base = capability(c, m.id, 'live'), efforts = m.efforts ? EFFORTS.filter((e) => m.efforts.includes(e)) : [];
+      return Object.freeze({ ...base, label: m.label, ...(efforts.length && { efforts: Object.freeze(efforts), defaultEffort: efforts.includes(m.defaultEffort) ? m.defaultEffort : efforts[0] }) });
+    });
+    return [...listed, ...c.models.filter((id) => !known(id) && !listed.some((m) => m.id === id)).map((id) => capability(c, id, 'env'))];
+  }
+  /** The model of that name, or undefined. stored: it was on offer once. Until the program has been looked at since the start, that is enough: with a question it is checked again. */
+  function modelIn(c, list, id, stored) {
+    const p = PROVIDERS[c.provider], m = list.find((x) => x.id === id); if (m || !stored || !p.live || detector.last(c.provider)?.connected || typeof id !== 'string' || !id || badName(id, true) || ORCHESTRATOR.test(id)) return m;
+    return Object.freeze({ id, label: id, efforts: Object.freeze(p.custom.length ? [...EFFORTS] : []), defaultEffort: p.custom[0] ?? '', source: 'saved' });
+  }
+  /** The level a model runs at when nobody asks for one: the saved one, else the one from .env, as far as the model has it, else its own. */
+  const effortFor = (kind, c, m) => [savedEffort(kind, keyOf(c)), c.effort].find((e) => m.efforts.includes(e)) ?? m.defaultEffort;
   /** What pages may show, and the route one search or chat turn takes from start to end. Never a key. A saved model that is not on offer any more falls back to the one from .env, never to another provider. */
   function describe(key) {
-    const c = routesByKey.get(key); if (!c) return null;
-    const model = (kind, standard) => { const s = savedModel(kind, c.mode, c.provider); return c.models.includes(s) ? s : standard; };
-    return Object.freeze({ state: 'ready', error: '', key, mode: c.mode, provider: c.provider, label: c.label, planModel: model('plan', c.planModel), scoutModel: model('scout', c.scoutModel), models: Object.freeze([...c.models]), web: c.web, endpoint: c.endpoint });
+    const c = find(key); if (!c) return null;
+    let list = modelsOf(c);
+    const pick = (kind, standard) => {
+      const m = modelIn(c, list, savedModel(kind, c.mode, c.provider), true) ?? list.find((x) => x.id === standard) ?? list[0]; if (!list.includes(m)) list = [...list, m];
+      return { [`${kind}Model`]: m.id, [`${kind}Effort`]: effortFor(kind, c, m) };
+    };
+    const picked = { ...pick('plan', c.planModel), ...pick('scout', c.scoutModel) };
+    return Object.freeze({ state: 'ready', error: '', key, mode: c.mode, provider: c.provider, label: c.label, ...picked, models: Object.freeze(list), web: c.web, endpoint: c.endpoint });
   }
-  const none = (state, error) => Object.freeze({ state, error, key: '', mode: '', provider: '', label: '', planModel: '', scoutModel: '', models: Object.freeze([]), web: false, endpoint: '' });
-  /** The route in use right now. A saved choice that is gone from .env stops here, and so does one that could mean several: anything else would spend something that was not chosen. */
+  const none = (state, error) => Object.freeze({ state, error, key: '', mode: '', provider: '', label: '', planModel: '', planEffort: '', scoutModel: '', scoutEffort: '', models: Object.freeze([]), web: false, endpoint: '' });
+  /** { key, lost }: the route that was asked for, by Settings or else by .env, whether or not it can be used, and what to say when it is not there. key is empty when nothing says which one. */
+  function wanted() {
+    const chosen = savedRoute(), mode = chosen === null ? savedMode() : null, subs = subsOn();
+    if (chosen !== null) return { key: chosen, lost: 'Your saved AI provider is no longer configured in .env. Pick an available provider in Settings to resume AI features.' };
+    // AI_MODE asks for a subscription without naming one: the only one that is on is meant. With none on, an API may be picked, but nothing here does it.
+    if (config.needsSub && !subs.length) return { key: '', lost: config.needsSub };
+    const key = config.needsSub && subs.length === 1 ? keyOf(subs[0]) : config.defaultRoute;
+    if (mode === null) return { key, lost: usable().length > 1 ? PICK_ONE : PICK_FIRST };
+    const matches = inEnv.filter((k) => k.startsWith(`${mode}:`)); // it was saved when .env alone said what there is, so what Settings turned on since does not count
+    return { key: matches.length === 1 ? matches[0] : matches.includes(key) ? key : '', lost: matches.length ? PICK_ONE
+      : `Your saved AI mode (${{ subscription: 'Subscription', api: 'API' }[mode] ?? 'unknown'}) is no longer configured in .env. Pick an available AI mode in Settings to resume AI features.` };
+  }
+  /** The route in use right now. A saved choice that is gone or turned off stops here, and so does one that could mean several: anything else would spend something that was not chosen. */
   function current() {
-    if (config.state !== 'ready') return none(config.state, config.error);
-    const chosen = savedRoute();
-    if (chosen !== null) return describe(chosen) ?? none('unavailable', 'Your saved AI provider is no longer configured in .env. Pick an available provider in Settings to resume AI features.');
-    const mode = savedMode();
-    if (mode === null) return describe(config.defaultRoute) ?? none('unavailable', PICK_ONE);
-    const matches = [...routesByKey.keys()].filter((key) => routesByKey.get(key).mode === mode);
-    if (!matches.length) return none('unavailable', `Your saved AI mode (${{ subscription: 'Subscription', api: 'API' }[mode] ?? 'unknown'}) is no longer configured in .env. Pick an available AI mode in Settings to resume AI features.`);
-    return matches.length === 1 ? describe(matches[0]) : matches.includes(config.defaultRoute) ? describe(config.defaultRoute) : none('unavailable', PICK_ONE);
+    if (config.state === 'invalid') return none('invalid', config.error);
+    const { key, lost } = wanted();
+    if (offNote(key)) return none('unavailable', offNote(key));
+    if (!usable().length && !config.needsSub) return none('disabled', '');
+    const c = find(key); if (!c) return none('unavailable', lost);
+    return offline(c) ? none('unavailable', offline(c)) : describe(key);
   }
-  /** Provider text made safe to show: keys removed, one line, short. */
+  /** Text from outside made safe to show: no keys, tokens, email addresses or places on a disk, one line, short. */
   function safeText(text) {
     let s = String(text ?? '');
     for (const k of [...config.secrets].sort((a, b) => b.length - a.length)) s = s.replaceAll(k, '[hidden]').replaceAll(encodeURIComponent(k), '[hidden]');
-    return s.replace(/\bBearer\s+\S+/gi, '[hidden]').replace(/\b(?:sk-|AIza)[\w*.-]+/g, '[hidden]').replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, 200);
+    if (s.length > 4000) s = s.slice(0, 4000).replace(/\S*$/, ''); // whole words only: half a token would not be recognized
+    for (const [re, to] of PRIVATE) s = s.replace(re, to);
+    return s.replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, 200);
   }
   const late = (who, signal) => (signal?.aborted ? new AiError('Stopped.', 'stopped') : new AiError(`${who} took too long to answer. Try again.`));
   const refused = ({ label }) => new AiError(`${label} declined to answer this request.`);
@@ -247,7 +334,7 @@ export function createAi({ config, spend, dataDir, env = process.env, savedRoute
         const reply = await send({ ...q, web, url: `${q.c.endpoint}/v1beta/models/${encodeURIComponent(q.model)}:generateContent`, headers: { 'x-goog-api-key': q.c.apiKey }, body: {
           systemInstruction: { parts: [{ text: structured ? system : system + jsonOnly(schema) }] }, contents: [{ role: 'user', parts: [{ text: user }] }],
           ...(web && { tools: [{ google_search: {} }] }),
-          generationConfig: { maxOutputTokens: q.maxTokens, ...(structured && { responseMimeType: 'application/json', responseJsonSchema: schema }) },
+          generationConfig: { maxOutputTokens: q.maxTokens, ...(q.effort && { thinkingConfig: { thinkingLevel: q.effort.toUpperCase() } }), ...(structured && { responseMimeType: 'application/json', responseJsonSchema: schema }) },
         } });
         const c = reply.candidates?.[0];
         if (reply.promptFeedback?.blockReason || ['SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII'].includes(c?.finishReason)) throw refused(q.c);
@@ -261,7 +348,7 @@ export function createAi({ config, spend, dataDir, env = process.env, savedRoute
 
     async openai({ name, system, user, schema, web, ...q }) {
       const reply = await send({ ...q, web, url: `${q.c.endpoint}/v1/responses`, headers: { authorization: `Bearer ${q.c.apiKey}` }, body: {
-        model: q.model, instructions: system, input: user, max_output_tokens: q.maxTokens, store: false,
+        model: q.model, instructions: system, input: user, max_output_tokens: q.maxTokens, store: false, ...(q.effort && { reasoning: { effort: q.effort } }),
         text: { format: { type: 'json_schema', name, strict: true, schema } }, ...(web && { tools: [{ type: 'web_search' }], max_tool_calls: MAX_SEARCHES }),
       } });
       const parts = (Array.isArray(reply.output) ? reply.output : []).filter((i) => i?.type === 'message').flatMap((i) => i.content ?? []);
@@ -275,7 +362,7 @@ export function createAi({ config, spend, dataDir, env = process.env, savedRoute
       const messages = [{ role: 'user', content: user }];
       for (let turn = 0; ; turn++) {
         const reply = await send({ ...q, web, url: `${q.c.endpoint}/v1/messages`, headers: { 'x-api-key': q.c.apiKey, 'anthropic-version': '2023-06-01' }, body: {
-          model: q.model, max_tokens: q.maxTokens, system, messages, output_config: { format: { type: 'json_schema', schema } },
+          model: q.model, max_tokens: q.maxTokens, system, messages, output_config: { format: { type: 'json_schema', schema }, ...(q.effort && { effort: q.effort }) },
           ...(web && { tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: MAX_SEARCHES }] }),
         } });
         if (reply.stop_reason === 'refusal') throw refused(q.c);
@@ -289,7 +376,7 @@ export function createAi({ config, spend, dataDir, env = process.env, savedRoute
     async 'openai-compatible'({ name, system, user, schema, ...q }) {
       const ask = async (mode) => {
         const reply = await send({ ...q, web: false, url: `${q.c.endpoint}/chat/completions`, headers: q.c.apiKey ? { authorization: `Bearer ${q.c.apiKey}` } : {}, body: {
-          model: q.model, max_tokens: q.maxTokens, messages: [{ role: 'system', content: mode === 'json_schema' ? system : system + jsonOnly(schema) }, { role: 'user', content: user }],
+          model: q.model, max_tokens: q.maxTokens, ...(q.effort && { reasoning_effort: q.effort }), messages: [{ role: 'system', content: mode === 'json_schema' ? system : system + jsonOnly(schema) }, { role: 'user', content: user }],
           ...(mode === 'json_schema' && { response_format: { type: 'json_schema', json_schema: { name, strict: true, schema } } }),
           ...(mode === 'json_object' && { response_format: { type: 'json_object' } }),
         } });
@@ -308,8 +395,8 @@ export function createAi({ config, spend, dataDir, env = process.env, savedRoute
 
   /** No spend reservation: this runs on the owner's plan, not on an API bill. Whatever goes wrong here ends the question; an API never takes over. */
   async function askCli({ c, model, kind, timeoutMs, ...q }) {
-    try { return { text: await clis.get(c.provider)({ ...q, model, timeoutMs: Math.max(timeoutMs, CLI_MS[kind] ?? CLI_MS.other) }) }; } catch (e) {
-      const { code, detail } = e instanceof CliError ? e : new CliError('crashed', e?.message);
+    try { return { text: await clis.get(c.provider).ask({ ...q, model, timeoutMs: Math.max(timeoutMs, CLI_MS[kind] ?? CLI_MS.other) }) }; } catch (e) {
+      const { code, detail } = asCliError(e);
       if (code === 'stopped') throw new AiError('Stopped.', 'stopped');
       if (detail) log(`${c.label} failed (${code}): ${safeText(detail)}`);
       throw new AiError(cliMessage(code, c, model));
@@ -319,31 +406,44 @@ export function createAi({ config, spend, dataDir, env = process.env, savedRoute
   return {
     /** state: ready | disabled | invalid | unavailable. A getter, because Settings can change it at any moment. */
     get status() { return current(); },
-    /** Every route that is set up, subscriptions first. With more than one, Settings and the search page offer the choice. */
-    get routes() { return Object.freeze([...routesByKey.keys()].map(describe)); },
-    /** One of them by its key, such as subscription:agy, or null. */
-    route: (key) => describe(key),
+    /** The key of the route that Settings or .env ask for, whether or not it can be used right now. Empty when nothing says which one. */
+    get wanted() { return wanted().key; },
+    /** Every route that is set up or turned on, subscriptions first. One whose CLI is known not to be connected has the state unavailable and says why. */
+    get routes() { return Object.freeze(usable().map((c) => { const r = describe(keyOf(c)), error = offline(c); return error ? Object.freeze({ ...r, state: 'unavailable', error }) : r; })); },
+    /** One of them by its key, such as subscription:agy, or null when it cannot be used. */
+    route: (key) => { const c = find(key); return c && !offline(c) ? describe(key) : null; },
     /** The routes by mode, for a request that names no more than that. A mode with several providers is left out: it would not say which. */
-    get modes() { return Object.fromEntries(['subscription', 'api'].map((m) => [m, [...routesByKey.keys()].filter((key) => routesByKey.get(key).mode === m)]).filter(([, keys]) => keys.length === 1).map(([m, [key]]) => [m, describe(key)])); },
+    get modes() { return Object.fromEntries(['subscription', 'api'].map((m) => [m, usable().filter((c) => c.mode === m)]).filter(([, list]) => list.length === 1).map(([m, [c]]) => [m, describe(keyOf(c))])); },
     get ready() { return current().state === 'ready'; },
+    /** Every CLI there is, for the switches in Settings: { provider, label, on, connected, error }. connected is null while nobody has looked. */
+    get subscriptions() { return Object.values(config.clis).map((c) => { const r = detector.last(c.provider); return { provider: c.provider, label: c.label, on: !c.error && isOn(c.provider), connected: c.error ? false : r?.connected ?? null, error: c.error ?? r?.error ?? '' }; }); },
+    /** Looks which CLIs are here and signed in to a subscription, without a question. See createDetector for the options. only counts the ones turned on when it is 'on'. */
+    probeSubscriptions: ({ only, ...o } = {}) => detector.probe({ ...o, ...(only && { only: only === 'on' ? [...clis.keys()].filter(isOn) : only }) }),
     /**
-     * The one check on a route that is asked for by name, ready for ask(). When any part of it is not in .env this throws: another way would spend something that was not chosen.
-     * saved: { route: key, planModel, scoutModel } for a choice made just now, or { mode, provider, planModel, scoutModel, endpoint } as a search has stored it.
+     * The one check on a route that is asked for by name, ready for ask(). When any part of it is not set up this throws: another way would spend something that was not chosen.
+     * saved: { route: key, planModel, planEffort, scoutModel, scoutEffort } for a choice made just now, or the same with mode, provider and endpoint as a search has stored it.
+     * An effort that is left out is the one the model would run at anyway. One that the model does not have is refused.
      * A stored one has to go to the same address too. Searches from before the address was stored pass without it, except on a server of the user's own, which could be any.
      */
     resolveRoute(saved) {
-      const { route, mode, provider, planModel, scoutModel, endpoint = saved?.baseUrl } = saved ?? {}, now = describe(route ?? `${mode}:${provider}`);
+      const { route, mode, provider, endpoint = saved?.baseUrl } = saved ?? {}, key = route ?? `${mode}:${provider}`, c = find(key), now = describe(key);
+      if (offNote(key)) throw new AiError(offNote(key), 'turned_off');
       const same = endpoint === undefined ? route !== undefined || provider !== 'openai-compatible' : endpoint === now?.endpoint;
-      if (!now || !same || ![planModel, scoutModel].every((m) => now.models.includes(m))) throw new AiError('The AI provider or model this search started with is no longer configured. Start a new search.', 'not_configured');
-      return Object.freeze({ ...now, planModel, scoutModel });
+      const part = (kind) => {
+        const m = now && modelIn(c, now.models, saved[`${kind}Model`], route === undefined || endpoint !== undefined), effort = saved?.[`${kind}Effort`] || (m && effortFor(kind, c, m));
+        return m && (m.efforts.includes(effort) || (!m.efforts.length && !effort)) && { [`${kind}Model`]: m.id, [`${kind}Effort`]: effort };
+      }, plan = part('plan'), scout = part('scout');
+      if (!same || !plan || !scout) throw new AiError('The AI provider or model this search started with is no longer configured. Start a new search.', 'not_configured');
+      return Object.freeze({ ...now, ...plan, ...scout });
     },
     /** kind: plan | scout | pick | profile. Resolves to { data, sources }; every failure is an Error with a message fit to show. route: ai.status as it was when a search began, so that all its questions go the same way. */
     async ask({ kind, name, system, user, schema, web = false, maxTokens, timeoutMs, signal, runId = null, route = current() }) {
-      const c = routesByKey.get(route.key);
-      if (route.state !== 'ready' || !c) throw new AiError(route.error || NOT_CONFIGURED, 'not_configured');
-      const q = { c, kind, system, user, web: web && route.web, signal, schema: providerSchema(schema), model: kind === 'scout' ? route.scoutModel : route.planModel };
+      const c = find(route.key), level = kind === 'scout' ? route.scoutEffort : route.planEffort, room = roomFor(level);
+      if (route.state !== 'ready' || !c) throw new AiError(route.error || offNote(route.key) || NOT_CONFIGURED, 'not_configured');
+      const q = { c, kind, system, user, web: web && route.web, signal, schema: providerSchema(schema), model: kind === 'scout' ? route.scoutModel : route.planModel, effort: level === 'default' ? '' : level };
+      if (room > 1) timeoutMs = Math.max(timeoutMs, c.mode === 'subscription' ? LONGEST_MS : 5 * 60_000);
       const answer = route.mode === 'subscription' ? await askCli({ ...q, timeoutMs })
-        : await adapters[route.provider]({ ...q, name, maxTokens, runId, deadline: AbortSignal.timeout(timeoutMs) }); // one deadline for every request of this question
+        : await adapters[route.provider]({ ...q, name, maxTokens: maxTokens * room, runId, deadline: AbortSignal.timeout(timeoutMs) }); // one deadline for every request of this question
       if (!answer.text.trim()) throw new AiError(`${route.label} sent an empty answer. Try again.`);
       const data = parseJson(answer.text);
       if (data === undefined) throw new AiError(`${route.label} sent an answer that is not valid JSON. Try again, or use a different model.`);

@@ -196,18 +196,18 @@ test('subscription and API: Settings switches at once, a running search keeps th
     assert.equal((await set('subscription')).to, '/settings?m=ai_mode'); assert.match((await a.go('/settings?m=ai_mode')).t, /AI mode updated\./); assert.deepEqual([saved(), await on(), a.ai.status.provider], ['subscription', 'subscription', 'claude']);
     await anna(a); a.db.exec("INSERT INTO spend (call_id, month, provider, model, kind, est_usd) VALUES ('x', strftime('%Y-%m', 'now'), 'gemini', 'm', 'plan', 0.5)"); // nothing left for an API
     const one = await search(a); await until(() => cli.runs().length); await set('api'); await a.go('/settings/ai', { mode: 'subscription', plan_model: 'opus', scout_model: 'opus' }); assert.equal(await on(), 'api'); cli.play({ wait: false });
-    const r = await settled(a.db, one); assert.deepEqual([r.status, r.provider, r.model], ['done', 'claude', 'sonnet'], r.error); assert.deepEqual([f.calls.length, cli.runs().length, spent()], [0, 2, 1]); assert.ok(cli.runs().every((c) => c.args.at(-1) === 'sonnet')); // also the models it began with
+    const r = await settled(a.db, one); assert.deepEqual([r.status, r.provider, r.model], ['done', 'claude', 'sonnet'], r.error); assert.deepEqual([f.calls.length, cli.runs().length, spent()], [0, 2, 1]); assert.ok(cli.runs().every((c) => c.args.join(' ').endsWith(' --model sonnet --effort high'))); // also the models it began with
     a.db.exec('DELETE FROM spend'); const two = await settled(a.db, await search(a)); assert.deepEqual([two.status, two.provider, two.model], ['done', 'gemini', 'gemini-3.5-flash-lite'], two.error); assert.deepEqual([f.calls.length, cli.runs().length, spent()], [2, 2, 2]);
     for (const c of cli.runs()) assert.ok(!JSON.stringify([c.args, c.stdin]).includes('Anna'));
   })();
-  for (const [env, says] of [[AI, /Set AI_SUB_PROVIDER to agy, claude or codex in \.env as well/], [{ CLAUDE_CLI_ENABLED: '1' }, /while the Claude CLI is signed in to one\. Add an API key in \.env as well/], [{ AI_PROVIDER: 'codex' }, /while the Codex CLI/]]) await using({ env }, async (a) => {
+  for (const [env, says] of [[AI, /Runs on your API key\. Turn on a subscription above/], [{ CLAUDE_CLI_ENABLED: '1' }, /while the Claude CLI is signed in to one\. Turn on another one above, or add an API key in \.env/], [{ AI_PROVIDER: 'codex' }, /while the Codex CLI/]]) await using({ env }, async (a) => {
     const t = (await a.go('/settings')).t; assert.match(t, says); assert.ok(!t.includes('action="/settings/ai-mode"')); for (const mode of ['api', 'subscription']) assert.equal((await a.go('/settings/ai-mode', { mode })).s, 400);
   })();
 });
 test('a saved AI mode that is gone from .env: said plainly, nothing runs, until another one is saved in Settings', async (t) => {
   const cli = stub(tempDir(t), 'claude', { answers: SAYS }), sub = { AI_SUB_PROVIDER: 'claude', CLAUDE_BIN: cli.bin }, secret = 'a-long-cron-secret';
   for (const [env, gone, left, says] of [[AI, 'subscription', 'api', /Your saved AI mode \(Subscription\) is no longer configured in \.env/], [sub, 'api', 'subscription', /Your saved AI mode \(API\) is no longer configured in \.env/]]) {
-    const f = fakeFetch(({ body }) => gemini(body.systemInstruction.parts[0].text.startsWith('You plan') ? ANGLE : body.systemInstruction.parts[0].text.startsWith('You help') ? SAYS[2][1] : { finds: [] })), seen = () => f.calls.length + cli.log().length, start = seen();
+    const f = fakeFetch(({ body }) => gemini(body.systemInstruction.parts[0].text.startsWith('You plan') ? ANGLE : body.systemInstruction.parts[0].text.startsWith('You help') ? SAYS[2][1] : { finds: [] })), seen = () => f.calls.length + cli.runs().length, start = seen();
     // One search was already waiting when the server was restarted with the new settings.
     const before = (db) => db.exec(`INSERT INTO setting (key, value) VALUES ('ai_mode', '${gone}'); INSERT INTO person (id, name) VALUES (1, 'Anna Example'); INSERT INTO occasion (id, person_id, kind) VALUES (1, 1, 'christmas'), (2, 1, 'valentines'); INSERT INTO run (id, person_id, occasion_id) VALUES (1, 1, 2)`);
     await using({ env: { ...env, CRON_SECRET: secret }, fetchImpl: f, before }, async (a) => {
@@ -228,7 +228,7 @@ test('models saved while there is only one way hold on to that way, whatever .en
   for (const [first, second, mode, model] of [[sub, AI, 'subscription', 'opus'], [AI, sub, 'api', 'gemini-3.8-flash']]) for (const post of [{ mode, plan_model: model }, { scout_model: model, plan_model: model }]) {
     let kept; const again = (db) => { for (const [k, v] of kept) db.prepare('INSERT INTO setting (key, value) VALUES (?, ?)').run(k, v); }, modeOf = (a) => a.row("SELECT value FROM setting WHERE key = 'ai_mode'")?.value;
     await using({ env: first }, async (a) => {
-      assert.match((await a.go('/settings')).t, /Saving also keeps the AI on your (subscription|API key)/); assert.equal((await a.go('/settings/ai', { ...post, plan_model: 'nope' })).s, 400); assert.equal(modeOf(a), undefined); // nothing is kept of a refused one
+      assert.match((await a.go('/settings')).t, /Saving also keeps the AI on your (subscription|API key)/); assert.equal((await a.go('/settings/ai', { ...post, plan_model: 'nope' })).s, 400); assert.equal(modeOf(a), mode === 'api' ? undefined : mode); assert.equal(a.rows("SELECT 1 FROM setting WHERE key LIKE 'ai_%_model:%'").length, 0); // nothing is kept of a refused one, and a subscription counts as chosen from the start
       assert.equal((await a.go('/settings/ai', post)).to, '/settings?m=ai_models'); assert.equal(modeOf(a), mode); kept = a.rows("SELECT key, value FROM setting WHERE key LIKE 'ai_%'").map((r) => [r.key, r.value]);
     })();
     // The other way is added: it stays where it was, although .env alone would now start with the API, or is told to start with the other one.
@@ -265,7 +265,7 @@ test('a CLI on an API account is refused, in the chat and in a search', async (t
   for (const [who, auth] of [['claude', { loggedIn: true, authMethod: 'apiKey', email: 'someone@example.com' }], ['codex', 'Logged in using an API key']]) {
     const cli = stub(tempDir(t), who, { auth }); await using({ env: { ...AI, AI_PROVIDER: who, [`${who.toUpperCase()}_BIN`]: cli.bin } }, async (a) => {
       const id = await anna(a), r = await a.go(`/person/${id}/interview`, { message: 'likes tea' }); assert.equal(r.s, 502); assert.match(r.t, /not signed in to a subscription/); assert.match(r.t, /likes tea<\/textarea>/); assert.ok(!r.t.includes('someone@'));
-      const run = await settled(a.db, await search(a)); assert.equal(run.status, 'failed'); assert.match(run.error, /not signed in to a subscription/); assert.equal(cli.runs().length, 0);
+      const no = await a.go('/search/1', { vibe: 'balanced' }); assert.equal(no.s, 503); assert.match(no.t, /not signed in to a subscription/); assert.deepEqual([a.row('SELECT count(*) n FROM run').n, cli.runs().length], [0, 0]); // said before a search is even made
     })();
   }
 });

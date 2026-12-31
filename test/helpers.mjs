@@ -31,12 +31,15 @@ export function tempDir(t) {
 export async function until(ok, ms = 10_000) { for (const end = Date.now() + ms; Date.now() < end;) { if (await ok()) return; await new Promise((r) => setTimeout(r, 5)); } throw new Error('waited too long'); }
 export const okLink = (o = {}) => ({ state: 'ok', url: 'https://shop.com/p/1', matched: true, title: 'A real thing', pageTitle: '', price: 2000, priceHigh: 2000, currency: 'USD', stock: 'in', shipping: null, image: '', ...o });
 
-/** The whole app on a free loopback port, with a small browser: it keeps cookies and sends what a real one sends. */
+/** Settings looks for these programs by itself. The real ones, if this machine has them, are none of a test's business. */
+const NO_CLI = Object.fromEntries(['AGY_BIN', 'CLAUDE_BIN', 'CODEX_BIN'].map((k) => [k, '/nowhere/tool']));
+/** The whole app on a free loopback port, with a small browser: it keeps cookies and sends what a real one sends. before(db) is what earlier starts left in the database. */
 export async function start({ env = {}, fetchImpl = async () => { throw new Error('no network in tests'); }, checkLink = async (url) => okLink({ url }), before } = {}) {
   const probe = http.createServer().listen(0, '127.0.0.1'); await once(probe, 'listening');
   const { port } = probe.address(); probe.close(); await once(probe, 'close');
-  const dataDir = mkdtempSync(join(tmpdir(), 'gift-scout-')), db = openDb(':memory:'), config = readConfig({ PORT: String(port), DATA_DIR: dataDir, ...env }), parts = compose({ config, db, fetchImpl, checkLink, cliEnv: { PATH: process.env.PATH, HOME: dataDir, CODEX_HOME: dataDir } });
+  const dataDir = mkdtempSync(join(tmpdir(), 'gift-scout-')), db = openDb(':memory:'), config = readConfig({ PORT: String(port), DATA_DIR: dataDir, ...NO_CLI, ...env });
   codexSignIn(dataDir); before?.(db); // the sign-in files of whoever runs the tests are never read
+  const parts = compose({ config, db, fetchImpl, checkLink, cliEnv: { PATH: process.env.PATH, HOME: dataDir, CODEX_HOME: dataDir } });
   parts.app.listen(port, '127.0.0.1'); await once(parts.app, 'listening');
   const origin = `http://127.0.0.1:${port}`, jar = { cookie: '' };
   /** body: an object is posted as a form. Header values of null leave that header out. */

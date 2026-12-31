@@ -6,7 +6,7 @@ import { outbound, redact } from './privacy.mjs';
 import { daysBetween, nextDate, today } from './dates.mjs';
 import { ANGLES, FINDS, PICKS } from './validate.mjs';
 import { NOT_CONFIGURED, AiError } from './ai.mjs';
-import { estimateUsd } from './pricing.mjs';
+import { estimateUsd, roomFor } from './pricing.mjs';
 import { UserError } from './ideas.mjs';
 
 /** Every status of a search that has not ended yet, for SQL. In review it waits for the buyer, in the others for this program. */
@@ -300,14 +300,14 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
   }
 
   const modelsOf = (route) => [...new Set([route.planModel, route.scoutModel])].join(', ');
-  /** route (a key such as subscription:agy), planModel and scoutModel: for this search only, instead of the ones from Settings. pauseAfterPlan: stop at the angles until resume(). */
-  function start(personId, occasionId, { vibe = 'balanced', tier = 'any', steer = '', pauseAfterPlan = false, route: asked, planModel, scoutModel } = {}) {
+  /** route (a key such as subscription:agy), the two models and the two efforts: for this search only, instead of the ones from Settings. pauseAfterPlan: stop at the angles until resume(). */
+  function start(personId, occasionId, { vibe = 'balanced', tier = 'any', steer = '', pauseAfterPlan = false, route: asked, planModel, planEffort, scoutModel, scoutEffort } = {}) {
     if (!ai.ready) throw new AiError(ai.status.error || NOT_CONFIGURED, 'not_configured');
     const s = asked == null ? ai.status : ai.route(asked); let r;
-    try { r = ai.resolveRoute({ route: s?.key ?? '', planModel: planModel || s?.planModel, scoutModel: scoutModel || s?.scoutModel }); } catch { throw new UserError('Pick a provider from the list, and models that belong to it. What is set up may have changed since that page was opened.'); }
+    try { r = ai.resolveRoute({ route: s?.key ?? '', planModel: planModel || s?.planModel, planEffort, scoutModel: scoutModel || s?.scoutModel, scoutEffort }); } catch { throw new UserError('Pick a provider from the list, models that belong to it, and efforts those models have. What is set up may have changed since that page was opened.'); }
     const open = db.prepare(`SELECT id FROM run WHERE occasion_id = ? AND status IN ${ACTIVE}`).get(occasionId);
     if (open) return open.id;
-    const route = { mode: r.mode, provider: r.provider, planModel: r.planModel, scoutModel: r.scoutModel, web: r.web, endpoint: r.endpoint };
+    const route = { route: r.key, mode: r.mode, provider: r.provider, planModel: r.planModel, planEffort: r.planEffort, scoutModel: r.scoutModel, scoutEffort: r.scoutEffort, web: r.web, endpoint: r.endpoint };
     const { when } = context(personId, occasionId), sent = JSON.stringify(preview(personId, occasionId, { vibe, tier, steer }), null, 1);
     const id = Number(db.prepare('INSERT INTO run (person_id, occasion_id, occasion_date, vibe, tier, steer, outbound_json, pause_after_plan, route_json, provider, model) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
       .run(personId, occasionId, when ?? '', vibe, tier, steer, sent, Number(pauseAfterPlan), JSON.stringify(route), route.provider, modelsOf(route)).lastInsertRowid);
@@ -317,7 +317,7 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
   /** Sends a reviewed search on its way with these angles, each { name, look_for, where }. */
   function resume(id, edited) {
     tx(db, () => {
-      const run = db.prepare('SELECT status FROM run WHERE id = ?').get(id);
+      const run = db.prepare('SELECT status, route_json FROM run WHERE id = ?').get(id);
       if (!run) throw new UserError('That page does not exist.', 404);
       if (run.status !== 'review') throw new UserError('This search is no longer waiting for angle review.', 409);
       if (edited.length < 1 || edited.length > 4) throw new UserError('Keep 1 to 4 angles.');
@@ -325,6 +325,7 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
       if (edited.some((a) => Object.values(a).some((v) => String(v ?? '').length > 4000))) throw new UserError('One of the angles is too long. Keep each field under 1000 characters.');
       const angles = edited.map(safeAngle);
       if (angles.some((a) => !a.name || !a.look_for)) throw new UserError('Every angle needs a name and something to look for. Untick the ones you do not want.');
+      try { routeOf(run); } catch (e) { if (e.code === 'turned_off') throw new UserError(e.message); } // it stays in review, so nothing that was typed is lost. Anything else ends the search when its turn comes
       saveAngles(id, angles); log(id, 'Angles approved, queued to scout');
       db.prepare("UPDATE run SET status = 'queued_scout' WHERE id = ? AND status = 'review'").run(id);
     });
@@ -337,8 +338,8 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
     return `More gifts in the spirit of "${safe(i.title, 160)}"${shop && !/\[\w+\]/.test(shop) ? ` (${shop})` : ''}: similar caliber and feel, different items`;
   }
   /** What a whole search on this route may cost at most, for deciding whether another one still fits. Nothing on a subscription. */
-  function runEstimate({ mode, provider, planModel, scoutModel, web }) {
-    return mode === 'subscription' ? 0 : ['plan', 'scout', 'scout', 'scout', 'scout', 'pick'].reduce((sum, kind) => sum + estimateUsd({ provider, model: kind === 'scout' ? scoutModel : planModel, chars: 15_000, maxTokens: TOKENS[kind], web: web && kind === 'scout' }, spend.now()), 0);
+  function runEstimate({ mode, provider, planModel, planEffort, scoutModel, scoutEffort, web }) {
+    return mode === 'subscription' ? 0 : ['plan', 'scout', 'scout', 'scout', 'scout', 'pick'].reduce((sum, kind) => sum + estimateUsd({ provider, model: kind === 'scout' ? scoutModel : planModel, chars: 15_000, maxTokens: TOKENS[kind] * roomFor(kind === 'scout' ? scoutEffort : planEffort), web: web && kind === 'scout' }, spend.now()), 0);
   }
 
   return {
