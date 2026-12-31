@@ -136,13 +136,14 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
     return null;
   }
 
-  /** The last argument is ai.status as it was when this search began. A change in Settings meanwhile is for the next one. */
-  async function work(run, signal, { mode, web }) {
+  /** route is ai.status as it was when this search began. A change in Settings meanwhile is for the next one. */
+  async function work(run, signal, route) {
+    const { web } = route;
     const { history, past, max, min } = context(run.person_id, run.occasion_id);
     const block = `<recipient>\n${run.outbound_json}\n</recipient>`, runId = run.id;
     const vibe = Object.hasOwn(VIBES, run.vibe) ? run.vibe : 'balanced';
     log(runId, 'Coming up with search angles');
-    const plan = await ai.ask({ kind: 'plan', name: 'gift_angles', system: planSys(vibe), user: block, schema: ANGLES, maxTokens: TOKENS.plan, timeoutMs: 3 * 60_000, signal, runId, mode });
+    const plan = await ai.ask({ kind: 'plan', name: 'gift_angles', system: planSys(vibe), user: block, schema: ANGLES, maxTokens: TOKENS.plan, timeoutMs: 3 * 60_000, signal, runId, route });
     // What one AI call wrote passes the filter again before the next one reads it.
     const angles = plan.data.angles.slice(0, 4).map((a) => ({ name: safe(a.name, 80), look_for: safe(a.look_for, 1000), where: safe(a.where, 1000), state: 'waiting', found: 0 }));
     const show = () => db.prepare('UPDATE run SET angles_json = ? WHERE id = ?').run(JSON.stringify(angles.map(({ name, look_for, state, found }) => ({ name, look_for: clean(look_for, 200), state, found }))), runId);
@@ -152,7 +153,7 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
       a.state = 'searching'; show(); log(runId, `Searching: ${a.name}`);
       try {
         const { name, look_for, where } = a;
-        const r = await ai.ask({ kind: 'scout', name: 'gift_finds', system: scoutSys({ vibe, web, currency, countryName }), user: `${block}\n<angle>\n${JSON.stringify({ name, look_for, where })}\n</angle>`, schema: FINDS, web: true, maxTokens: TOKENS.scout, timeoutMs: 6 * 60_000, signal, runId, mode });
+        const r = await ai.ask({ kind: 'scout', name: 'gift_finds', system: scoutSys({ vibe, web, currency, countryName }), user: `${block}\n<angle>\n${JSON.stringify({ name, look_for, where })}\n</angle>`, schema: FINDS, web: true, maxTokens: TOKENS.scout, timeoutMs: 6 * 60_000, signal, runId, route });
         const finds = r.data.finds.slice(0, 5);
         a.state = 'done'; a.found = finds.length; show(); log(runId, `Found ${finds.length} for: ${a.name}`);
         return finds.map((f) => ({ ...f, sources: r.sources }));
@@ -194,7 +195,7 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
     let picks;
     try {
       const menu = checked.map((f, id) => ({ id, title: safe(f.title, 160), shop: safe(f.shop, 80), scout_why: safe(f.why), scout_unusual: safe(f.unusual), price_confirmed: !!f.confirmed, arrives_in_time: f.arrival }));
-      const r = await ai.ask({ kind: 'pick', name: 'gift_picks', system: pickSys(vibe), user: `${block}\n<list>\n${JSON.stringify(menu)}\n</list>`, schema: PICKS, maxTokens: TOKENS.pick, timeoutMs: 3 * 60_000, signal, runId, mode });
+      const r = await ai.ask({ kind: 'pick', name: 'gift_picks', system: pickSys(vibe), user: `${block}\n<list>\n${JSON.stringify(menu)}\n</list>`, schema: PICKS, maxTokens: TOKENS.pick, timeoutMs: 3 * 60_000, signal, runId, route });
       const used = new Set();
       picks = r.data.picks.filter((p) => checked[p.id] && !used.has(p.id) && used.add(p.id)).slice(0, 10);
     } catch (e) {
@@ -221,10 +222,10 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
     if (current) return;
     const run = db.prepare("SELECT * FROM run WHERE status = 'queued' ORDER BY id LIMIT 1").get();
     if (!run) return;
-    const ctl = new AbortController(), way = ai.status; current = { id: run.id, ctl };
-    db.prepare("UPDATE run SET status = 'running', provider = ?, model = ? WHERE id = ?").run(way.provider, [...new Set([way.planModel, way.scoutModel])].join(', '), run.id);
+    const ctl = new AbortController(), route = ai.status; current = { id: run.id, ctl };
+    db.prepare("UPDATE run SET status = 'running', provider = ?, model = ? WHERE id = ?").run(route.provider, [...new Set([route.planModel, route.scoutModel])].join(', '), run.id);
     try {
-      const ideas = await work(run, ctl.signal, way);
+      const ideas = await work(run, ctl.signal, route);
       if (ctl.signal.aborted) throw new Error('stopped');
       save(run, ideas); log(run.id, `Done: ${ideas.length} ideas`); finish(run.id, 'done');
     } catch (e) {

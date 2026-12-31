@@ -28,6 +28,9 @@ export function providerSchema(s) {
   return out;
 }
 
+/** For a model that cannot be held to a schema: the same, in words. */
+export const jsonOnly = (schema) => `\n\nAnswer with one JSON object and nothing else. It must match this JSON schema:\n${JSON.stringify(schema)}`;
+
 const typeOf = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
 const fits = (v, t) => (t === 'integer' ? Number.isInteger(v) : t === 'number' ? Number.isFinite(v) : typeOf(v) === t);
 /** Returns the value, or throws an Error naming the first place that is wrong. The bad value itself is never repeated. */

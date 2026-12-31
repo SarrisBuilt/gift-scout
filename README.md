@@ -7,7 +7,7 @@
 [![Docker ready](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)](#run-with-docker)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Someone mentions in March that their gloves have a hole. Gift Scout still knows in December. It keeps people, hints, dates, sizes, budgets and hiding spots in one SQLite file on your own machine. Add an AI key, or use your Claude subscription, if you want a scout that searches the web for you. It never buys anything.
+Someone mentions in March that their gloves have a hole. Gift Scout still knows in December. It keeps people, hints, dates, sizes, budgets and hiding spots in one SQLite file on your own machine. Add an AI key, or use a subscription you already have, if you want a scout that searches the web for you. It never buys anything.
 
 ## What it does
 
@@ -19,7 +19,7 @@ Someone mentions in March that their gloves have a hole. Gift Scout still knows 
 - **Re-check price & stock:** one tap opens the shop page again and shows "Price dropped $45 to $38".
 - **Calendar feed:** occasions with reminders in Apple Calendar, Google Calendar or Outlook. It never mentions a gift.
 
-**With your own AI key or Claude subscription:**
+**With your own AI key, or your Antigravity, Claude or ChatGPT subscription:**
 
 - **Gift profiler:** start with a name and chat. It asks one or two sharp questions at a time and fills in the profile as you talk. Every update is shown, with one-tap Undo.
 - **Gift scout:** plans four angles, searches the web for each, opens every shop page itself, and ranks what survives. Pick the kind of gift: balanced, everyday luxury, sentimental, shared experience, or unexpected.
@@ -56,13 +56,13 @@ After every change to `.env`, run `docker compose up -d --force-recreate`. A pla
 
 ## Add AI
 
-Use an API key, your Claude subscription, or both.
+Use an API key, a subscription CLI, or both. Nothing is turned on until `.env` asks for it.
 
 ### With an API key
 
 Fill in **one** key in `.env` and restart. With more than one, set `AI_PROVIDER` too: Gift Scout refuses to guess which account to bill.
 
-| Provider | Setting | Default models | Web search |
+| Provider | Setting | Default model | Web search |
 |---|---|---|---|
 | Google Gemini | `GEMINI_API_KEY` | `gemini-3.5-flash-lite` | Google Search |
 | OpenAI | `OPENAI_API_KEY` | `gpt-6-luna` | Built in |
@@ -71,21 +71,58 @@ Fill in **one** key in `.env` and restart. With more than one, set `AI_PROVIDER`
 
 **Brainstorm only** means the model suggests from memory. Links it gives are still opened and checked. A link that does not work is dropped and the idea is kept, marked as not confirmed.
 
-### With your Claude subscription
+### With a subscription
 
-If [Claude Code](https://claude.com/claude-code) is installed and signed in on the same machine, under the same user, Gift Scout can run on it without an API key:
+If one of these is installed and signed in on the same machine, under the same user, Gift Scout can run on it without an API key:
+
+| CLI | `AI_PROVIDER` | Default model | Sign in with |
+|---|---|---|---|
+| [Antigravity CLI](https://antigravity.google) | `agy` | `Gemini Helium (High)` | `agy` |
+| [Claude Code](https://claude.com/claude-code) | `claude` | `sonnet` | `claude auth login` |
+| [OpenAI Codex CLI](https://github.com/openai/codex) | `codex` | `gpt-6-astra` | `codex login` |
 
 ```env
-CLAUDE_CLI_ENABLED=1
+AI_PROVIDER=claude
 ```
 
-- It uses your plan's usage limits, so there is no API bill and `MONTHLY_BUDGET_USD` does not count it.
-- Before every request, Gift Scout checks `claude auth status`. It refuses to run in this mode unless the CLI is signed in to a Claude.ai subscription account, so it cannot bill an API account by mistake. To sign in, run `claude auth login`.
+- **What runs on your subscription is not counted here.** It uses the limits of your plan. `MONTHLY_BUDGET_USD` does not see it.
+- **Only a subscription will do.** Before every question, Gift Scout checks how the CLI is signed in. When that is an API account, or not clear, nothing is sent.
+- **A failure never moves to an API key.** At the limit of your plan, or signed out, the question ends with a message.
+- **It gets no keys, files or settings.** None of the keys or passwords from `.env` reach it, and its own tools, MCP servers, hooks and rules are turned off. During a search it may use its web search, nothing else. If another tool starts anyway, it is stopped at once.
+- **It has to know the options for that.** Before the first question, Gift Scout reads the CLI's own `--help`. When an option it relies on is missing, nothing is sent. Update the CLI, then try again.
 - Searches are slower: each of the four may take up to 15 minutes.
-- The CLI gets no access to your files, no settings or plugins, and none of the keys or passwords from `.env`. It can only search and open web pages, and only during a search.
-- If the command is not found, set `CLAUDE_BIN` to its full path. The bundled Docker image does not contain it, so run Gift Scout with Node directly.
+- If the command is not found, set `AGY_BIN`, `CLAUDE_BIN` or `CODEX_BIN` to its full path. The bundled Docker image contains none of them, so run Gift Scout with Node directly.
 
-**With both set up,** switch between Subscription and API in Settings at any time, without a restart. A running search finishes on what it started with. `AI_MODE` says which one is used until you choose.
+**Codex** runs in a private, temporary home folder that holds only a checked copy of your `auth.json`, so your `AGENTS.md` and `config.toml` stay out of it. The copy is deleted after every question.
+
+- `auth.json` has to be a regular file, not a link, that belongs to you and that nobody else can read (`chmod 600`).
+- A sign-in that is only in the system keyring is not supported. Put `cli_auth_credentials_store = "file"` in Codex's `config.toml` and run `codex login` again.
+- A sign-in that could run out during the question, or that does not say how long it lasts, is refused, because a renewal inside the copy would be lost. Run `codex login` again when Gift Scout asks for it.
+
+**Antigravity** has to show that it runs on a plan, before every question:
+
+- Its `settings.json` may not set `modelProvider`, which would move it to an API key or another service.
+- `agy usage` has to list the limits for Gemini models, and the plan has to be one that Gift Scout knows as a subscription. The server log names a plan it does not know.
+- Gift Scout stops when 3% of the plan's limit is left (`AGY_QUOTA_RESERVE`), and uses Gemini models only.
+
+### Both together
+
+Set up the API key as above, and name the CLI in `AI_SUB_PROVIDER`:
+
+```env
+GEMINI_API_KEY=your-key
+AI_SUB_PROVIDER=codex
+```
+
+Switch between Subscription and API in Settings at any time, without a restart. A running search finishes on what it started with. `AI_MODE` says which one is used until you choose.
+
+If you take the one you chose out of `.env`, the AI pauses. It does not move to the other one until you choose that in Settings. With only one set up, saving a model in Settings counts as choosing it.
+
+`CLAUDE_CLI_ENABLED=1` from earlier versions still works. It means `AI_SUB_PROVIDER=claude`.
+
+### Choosing a model
+
+Settings has one list for planning, choosing and the profile chat, and one for searching. Each provider keeps its own choice. `AI_MODELS` (for an API) and `AI_SUB_MODELS` (for the CLI) add models to the lists, up to 20 in all.
 
 ### What an API key costs
 
@@ -107,7 +144,7 @@ You pay the provider directly. One search is one planning call, four web searche
 - They take out the names of everyone on your list, links, emails, phone numbers, street addresses, postal codes and dates. An age is sent, never the birthday.
 - **Show exactly what will be sent** on the search page prints that text before you send it. The finished search keeps a copy.
 - The filter works on patterns. A name that is not on your list, or an unusual address, can get through, so glance over the preview.
-- On a subscription, the Claude CLI opens web pages from your machine during a search, by its own rules. It knows about the recipient only what the preview shows.
+- On a subscription, the CLI gets the same text as an API would, and searches the web with its own search tool. It knows about the recipient only what the preview shows.
 - Shops see a normal page visit from your server when a link is checked. Product pictures load from the shop in your browser.
 
 ## On your phone
@@ -170,16 +207,20 @@ Real environment variables always win over `.env`. Put values with spaces, `#` o
 | Variable | Default | What it does |
 |---|---|---|
 | `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | empty | Your AI key. One is enough. |
-| `AI_PROVIDER` | empty | `gemini`, `openai`, `anthropic` or `openai-compatible`. Needed when more than one is set up. |
+| `AI_PROVIDER` | empty | `gemini`, `openai`, `anthropic` or `openai-compatible`: needed when more than one is set up. `agy`, `claude` or `codex`: run on that subscription only. |
 | `AI_BASE_URL`, `AI_API_KEY` | empty | An OpenAI-compatible server, up to and including `/v1`. |
 | `AI_OUTPUT_MODE` | `auto` | For that server: `auto`, `json_schema`, `json_object` or `prompt`. |
-| `AI_MODEL` | per provider | One model for everything. |
+| `AI_MODEL` | per provider | One model for everything `AI_PROVIDER` does. |
 | `AI_PLAN_MODEL`, `AI_SCOUT_MODEL` | per provider | A model for planning, choosing and chat, and one for searching. |
-| `CLAUDE_CLI_ENABLED` | `0` | `1` lets Gift Scout use the Claude CLI on this machine. |
-| `CLAUDE_BIN` | `claude` | The command, or its full path. |
-| `CLAUDE_PLAN_MODEL`, `CLAUDE_SCOUT_MODEL` | `sonnet` | For the CLI: a model for planning, choosing and chat, and one for searching. |
-| `CLAUDE_EFFORT` | empty | For the CLI: `low`, `medium`, `high` or `max`. Not used for haiku. |
-| `AI_MODE` | `api` | With a key and the CLI: `api` or `subscription`, until you choose in Settings. |
+| `AI_MODELS` | empty | More models to choose from in Settings, separated by commas. |
+| `AI_SUB_PROVIDER` | empty | `agy`, `claude` or `codex` next to an API key. |
+| `AI_SUB_MODEL`, `AI_SUB_PLAN_MODEL`, `AI_SUB_SCOUT_MODEL`, `AI_SUB_MODELS` | per CLI | The same four, for the subscription CLI. |
+| `AI_MODE` | `api` | With both set up: `api` or `subscription`, until you choose in Settings. |
+| `AGY_BIN`, `CLAUDE_BIN`, `CODEX_BIN` | `agy`, `claude`, `codex` | The command, or its full path. |
+| `AGY_QUOTA_RESERVE` | `0.03` | For agy: the share of the plan's limit to leave alone. `0` leaves nothing. |
+| `AGY_REQUIRE_TIER` | empty | For agy: run only on a plan whose name contains this. |
+| `CLAUDE_EFFORT` | empty | For claude: `low`, `medium`, `high` or `max`. Not used for haiku. |
+| `CLAUDE_CLI_ENABLED`, `CLAUDE_PLAN_MODEL`, `CLAUDE_SCOUT_MODEL` | empty | From earlier versions, still read. |
 | `MONTHLY_BUDGET_USD` | `10` | Stops new API calls when this month's local estimate would pass it. An estimate, not a cap on the bill. `0` turns it off. |
 | `APP_TZ` | `America/New_York` | Time zone for dates. |
 | `COUNTRY`, `CURRENCY` | `US`, `USD` | Where shops must ship to, and the currency prices are checked in. |
@@ -215,7 +256,8 @@ Runs on Node's built-in test runner with made-up shops and AI answers: no key, n
 | File | Holds |
 |---|---|
 | `src/privacy.mjs` | What may leave the app |
-| `src/ai.mjs`, `src/validate.mjs`, `src/pricing.mjs` | Providers, Claude CLI, answer checks, spend limit |
+| `src/ai.mjs`, `src/validate.mjs`, `src/pricing.mjs` | Settings, API providers, answer checks, spend limit |
+| `src/cli-providers.mjs`, `src/cli-exec.mjs`, `src/agy-gate.mjs` | Subscription CLIs: sign-in checks, no tools, clean-up |
 | `src/research.mjs`, `src/profiler.mjs` | The search and the chat, with their prompts |
 | `src/shop.mjs` | Opening and reading shop pages safely |
 | `src/ideas.mjs` | Clues, gifts, budgets, undo |

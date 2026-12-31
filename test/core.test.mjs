@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -148,14 +148,14 @@ test('the hash command: its line works in .env, and it never takes a password as
 });
 
 test('the server starts for real, keeps its data private, and the calendar command rotates the link', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gift-scout-')), root = fileURLToPath(new URL('..', import.meta.url)), port = 20_000 + Math.floor(Math.random() * 20_000);
-  const env = { PATH: process.env.PATH, DATA_DIR: dir, HOST: '127.0.0.1', PORT: String(port), GEMINI_API_KEY: '', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', AI_BASE_URL: '', AI_PROVIDER: '', APP_PASSWORD: '', APP_PASSWORD_HASH: '', CLAUDE_CLI_ENABLED: '', ALLOWED_HOSTS: '', APP_URL: '', TRUST_PROXY: '0' };
+  const dir = mkdtempSync(join(tmpdir(), 'gift-scout-')), root = fileURLToPath(new URL('..', import.meta.url)), port = 20_000 + Math.floor(Math.random() * 12_000); // below the ports Linux gives to outgoing connections, which refuse a listener for a while
+  const env = { PATH: process.env.PATH, DATA_DIR: dir, HOST: '127.0.0.1', PORT: String(port), GEMINI_API_KEY: '', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', AI_BASE_URL: '', AI_PROVIDER: '', APP_PASSWORD: '', APP_PASSWORD_HASH: '', CLAUDE_CLI_ENABLED: '', AI_SUB_PROVIDER: '', AI_MODE: '', ALLOWED_HOSTS: '', APP_URL: '', TRUST_PROXY: '0' }, left = join(dir, 'tmp', `run-${spawnSync(process.execPath, ['-e', '']).pid}-x`); mkdirSync(left, { recursive: true });
   const child = spawn(process.execPath, ['src/server.mjs'], { cwd: root, env });
   try {
     let out = ''; for await (const c of child.stdout) { out += c; if (/AI is off/.test(out)) break; }
     const page = await fetch(`http://127.0.0.1:${port}/settings`); assert.equal(page.status, 200); const token = /token=([\w-]+)/.exec(await page.text())[1], feed = (t) => fetch(`http://127.0.0.1:${port}/calendar.ics?token=${t}`).then((r) => r.status);
     assert.equal(await feed(token), 200); const next = /token=([\w-]+)/.exec(execFileSync(process.execPath, ['bin/reset-ics-token.mjs'], { cwd: root, env, encoding: 'utf8' }))[1]; assert.equal(await feed(token), 403); assert.equal(await feed(next), 200);
-    assert.equal(statSync(join(dir, 'gift-scout.db')).mode & 0o077, 0); assert.equal(readdirSync(join(dir, 'snapshots')).length, 1);
+    assert.equal(statSync(join(dir, 'gift-scout.db')).mode & 0o077, 0); assert.equal(readdirSync(join(dir, 'snapshots')).length, 1); assert.equal(existsSync(left), false); // what an earlier run left behind
     const open = spawnSync(process.execPath, ['src/server.mjs'], { cwd: root, env: { ...env, HOST: '0.0.0.0', ALLOWED_HOSTS: 'x' }, encoding: 'utf8' }); assert.equal(open.status, 1); assert.match(open.stderr, /needs a password/); // and not without a password
   } finally { child.kill(); rmSync(dir, { recursive: true, force: true }); }
 });

@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { createAi, AiError } from './ai.mjs';
 import { createAuth, isHttps, refuse, sameSecret, visitor } from './auth.mjs';
 import { calendar } from './calendar.mjs';
+import { cleanDeadJobDirs } from './cli-exec.mjs';
 import { ConfigError, ENV_FILE, loadDotEnv, readConfig } from './config.mjs';
 import { KINDS, NEEDS_DATE, nextDate, today, validDate } from './dates.mjs';
 import { dbFile, getSetting, openDb, rotateIcsToken, secretSetting, setSetting, snapshot, tx } from './db.mjs';
@@ -23,14 +24,15 @@ const HEADERS = {
 const PFIELDS = ['name', 'relation', 'birthday', 'age_note', 'interests', 'loves', 'avoid', 'sizes', 'allergies', 'stores', 'owns', 'notes'];
 const EDITABLE = [...PFIELDS, 'budget_max'];
 const FLASH = { saved: 'Saved.', removed: 'Removed. You can put it back below.', restored: 'Put back.', undone: 'Undone.', added: 'Added.', clue: 'Clue saved.', gift: 'Gift saved, with the price read from the shop.', unread: 'Gift saved, but the shop page could not be read. Check the price yourself.',
-  same: 'Checked. The price has not changed.', down: 'Checked. The price dropped.', up: 'Checked. The price rose.', nocheck: 'The price could not be confirmed this time. The last known one is still shown.', token: 'New calendar link made. The old one no longer works.', cleared: 'Chat cleared. The profile stays as it is.', ai_mode: 'AI mode updated.' };
+  same: 'Checked. The price has not changed.', down: 'Checked. The price dropped.', up: 'Checked. The price rose.', nocheck: 'The price could not be confirmed this time. The last known one is still shown.', token: 'New calendar link made. The old one no longer works.', cleared: 'Chat cleared. The profile stays as it is.', ai_mode: 'AI mode updated.', ai_models: 'AI models updated.' };
 const MAX_BODY = 64_000;
 
-/** Everything wired together. fetchImpl, spawnImpl and checkLink are replaced in tests. */
-export function compose({ config, db, fetchImpl, spawnImpl, checkLink = realCheck }) {
+const modelKey = (kind, mode, provider) => `ai_${kind}_model:${mode}:${provider}`;
+/** Everything wired together. fetchImpl, cliEnv and checkLink are replaced in tests. */
+export function compose({ config, db, fetchImpl, cliEnv, checkLink = realCheck }) {
   const { currency, country } = config;
   const spend = createSpend(db, { budgetUsd: config.monthlyBudgetUsd });
-  const ai = createAi({ config: config.ai, spend, fetchImpl, spawnImpl, savedMode: () => getSetting(db, 'ai_mode') });
+  const ai = createAi({ config: config.ai, spend, fetchImpl, dataDir: config.dataDir, env: cliEnv, savedMode: () => getSetting(db, 'ai_mode'), savedModel: (...of) => getSetting(db, modelKey(...of)) });
   const research = makeResearch(db, { ai, spend, checkLink, currency, country });
   const parts = { config, db, spend, ai, research, ideas: makeIdeas(db, { checkLink, currency, country }), profiler: makeProfiler(db, { ai, currency }), auth: createAuth({ db, password: config.password, passwordHash: config.passwordHash }) };
   return { ...parts, app: createApp(parts) };
@@ -86,8 +88,20 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
     ['GET', /^\/settings$/, (_, __, q, req) => P.settings({ used: spend.used(), feedUrl: feedUrl(req), signOut: auth.required, flash: flash(q) })],
     ['POST', /^\/settings\/ai-mode$/, (_, f) => {
       const mode = f.get('mode') ?? '';
-      if (Object.keys(ai.modes).length < 2 || !Object.hasOwn(ai.modes, mode)) throw new UserError('Pick Subscription or API. Both have to be set up in .env first.');
+      // With only one way set up there is nothing to choose, except when the saved one is gone and the other has to be agreed to.
+      if ((Object.keys(ai.modes).length < 2 && ai.status.state !== 'unavailable') || !Object.hasOwn(ai.modes, mode)) throw new UserError('Pick an AI mode that is set up in .env.');
       setSetting(db, 'ai_mode', mode); return { to: '/settings?m=ai_mode' };
+    }],
+    // mode is the one the page showed, so that a switch made meanwhile does not send these models to the other provider.
+    ['POST', /^\/settings\/ai$/, (_, f) => {
+      const mode = f.get('mode') ?? ai.status.mode;
+      if (!Object.hasOwn(ai.modes, mode)) throw new UserError('That way of running the AI is not set up in .env.');
+      const { provider, models } = ai.modes[mode], picked = ['plan', 'scout'].filter((kind) => f.has(`${kind}_model`)).map((kind) => [kind, f.get(`${kind}_model`)]);
+      if (!picked.length || !picked.every(([, model]) => models.includes(model))) throw new UserError('Pick a model from the list. AI_MODELS or AI_SUB_MODELS in .env can add more.');
+      // Models picked for the only way there is are a choice for that way too, so what .env gets later cannot move them to another bill. Not while the AI is paused: that takes a choice of its own.
+      const only = Object.keys(ai.modes).length === 1 && ai.status.mode === mode;
+      tx(db, () => { for (const [kind, model] of picked) setSetting(db, modelKey(kind, mode, provider), model); if (only) setSetting(db, 'ai_mode', mode); });
+      return { to: '/settings?m=ai_models' };
     }],
     ['POST', /^\/settings\/calendar-token$/, () => { rotateIcsToken(db); return { to: '/settings?m=token' }; }],
 
@@ -244,6 +258,7 @@ function main() {
   // The port first: a second copy started by mistake stops here, before it touches the first one's searches.
   app.on('error', (e) => stop(`It cannot listen on ${config.host}:${config.port}: ${e.code}`));
   app.listen(config.port, config.host, () => {
+    cleanDeadJobDirs(config.dataDir).catch((e) => console.error('Clearing up after an earlier run failed:', e.message)); // only what belongs to servers that are gone, so nothing has to wait for it
     research.recover(); research.pump();
     const daily = () => { try { snapshot(db, config.dataDir, today()); } catch (e) { console.error('The daily copy of the database failed:', e.message); } };
     daily(); setInterval(daily, 24 * 3600e3).unref();

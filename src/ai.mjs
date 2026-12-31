@@ -1,64 +1,103 @@
 // The only file that talks to an AI. Two ways in: a provider's API with plain fetch on the user's own key, where every
-// request is counted against the monthly limit before it is sent, or the Claude CLI on the user's own subscription.
+// request is counted against the monthly limit before it is sent, or a CLI on the user's own subscription (cli-providers.mjs).
 // Every answer is checked against its schema, whichever way it came.
-import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { CliError } from './cli-exec.mjs';
+import { ORCHESTRATOR, cliMessage, createCli } from './cli-providers.mjs';
 import { MAX_SEARCHES, actualUsd, estimateUsd } from './pricing.mjs';
-import { providerSchema, validate } from './validate.mjs';
+import { jsonOnly, providerSchema, validate } from './validate.mjs';
 
-/** detect: the setting that says this provider is in use. No default model for a compatible server: only its owner knows. */
+/**
+ * plan and scout are the default models, models the others on offer in Settings. pricing.mjs has a price for each one that is paid per use.
+ * detect is the setting that says this provider is in use. Without one it is a program on this machine, used only when it is asked for by name.
+ */
 const PROVIDERS = {
-  gemini: { label: 'Google Gemini', detect: 'GEMINI_API_KEY', plan: 'gemini-3.5-flash-lite', scout: 'gemini-3.5-flash-lite' },
-  openai: { label: 'OpenAI', detect: 'OPENAI_API_KEY', plan: 'gpt-6-luna', scout: 'gpt-6-luna' },
-  anthropic: { label: 'Anthropic', detect: 'ANTHROPIC_API_KEY', plan: 'claude-sonnet-4-6', scout: 'claude-haiku-4-5' },
-  'openai-compatible': { label: 'OpenAI-compatible server', detect: 'AI_BASE_URL', plan: '', scout: '' },
+  gemini: { label: 'Google Gemini', detect: 'GEMINI_API_KEY', plan: 'gemini-3.5-flash-lite', scout: 'gemini-3.5-flash-lite', models: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'] },
+  openai: { label: 'OpenAI', detect: 'OPENAI_API_KEY', plan: 'gpt-6-luna', scout: 'gpt-6-luna', models: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol'] },
+  anthropic: { label: 'Anthropic', detect: 'ANTHROPIC_API_KEY', plan: 'claude-sonnet-4-6', scout: 'claude-haiku-4-5', models: ['claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-sonnet-5-5', 'claude-opus-5-5'] },
+  // No default model: only the person running the server knows what it serves.
+  'openai-compatible': { label: 'OpenAI-compatible server', detect: 'AI_BASE_URL', plan: '', scout: '', models: [] },
+  agy: { label: 'Antigravity CLI', plan: 'Gemini Helium (High)', scout: 'Gemini Helium (High)', models: ['Gemini Helium (High)', 'Gemini Helium (Medium)', 'Gemini Neon (Medium)', 'Gemini Neon (High)', 'Gemini Carbon (Medium)'] },
+  claude: { label: 'Claude CLI', plan: 'sonnet', scout: 'sonnet', models: ['sonnet', 'opus', 'haiku'] },
+  codex: { label: 'Codex CLI', plan: 'gpt-6-astra', scout: 'gpt-6-astra', models: ['gpt-6-astra', 'gpt-5.6-luna'] },
 };
-const OUTPUT_MODES = ['auto', 'json_schema', 'json_object', 'prompt'], EFFORTS = ['low', 'medium', 'high', 'max'];
-export const NOT_CONFIGURED = 'AI is not set up. Add one provider key to .env (for example GEMINI_API_KEY), or set CLAUDE_CLI_ENABLED=1 to use the Claude CLI, and restart Gift Scout.';
+const NAMES = Object.keys(PROVIDERS), API = NAMES.filter((p) => PROVIDERS[p].detect), CLI = NAMES.filter((p) => !PROVIDERS[p].detect);
+const ALIASES = { compatible: 'openai-compatible', local: 'openai-compatible', antigravity: 'agy', 'claude-cli': 'claude', 'codex-cli': 'codex' };
+const OUTPUT_MODES = ['auto', 'json_schema', 'json_object', 'prompt'], EFFORTS = ['low', 'medium', 'high', 'max'], MAX_MODELS = 20;
+export const NOT_CONFIGURED = 'AI is not set up. Add one provider key to .env (for example GEMINI_API_KEY), or set AI_PROVIDER to agy, claude or codex to use that CLI on your subscription, and restart Gift Scout.';
 
 /**
  * Reads the AI settings: { state, error, secrets, api, subscription, defaultMode }. api and subscription are null when not set up.
  * Never repeats a bad value: it could be a key pasted into the wrong line.
  */
 export function readAiConfig(env = process.env) {
-  const val = (k) => (env[k] ?? '').trim();
+  const val = (k) => (env[k] ?? '').trim(), named = (k) => { const v = val(k).toLowerCase(); return Object.hasOwn(ALIASES, v) ? ALIASES[v] : v; };
+  // Every key, also those of providers not in use, so that none can end up in a message.
   const secrets = ['GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'AI_API_KEY'].map(val).filter(Boolean);
-  const api = readApi(val), subscription = readCli(val), wanted = val('AI_MODE').toLowerCase();
+  const invalid = (error) => ({ state: 'invalid', error, secrets, api: null, subscription: null, defaultMode: '' });
+
+  const provider = named('AI_PROVIDER'), legacy = val('CLAUDE_CLI_ENABLED') === '1', only = CLI.includes(provider);
+  let sub = named('AI_SUB_PROVIDER');
+  if (provider && !NAMES.includes(provider)) return invalid(`AI_PROVIDER in .env is not a known provider. Use one of: ${NAMES.join(', ')}.`);
+  if (sub && !CLI.includes(sub)) return invalid(`AI_SUB_PROVIDER in .env is not a known subscription CLI. Use one of: ${CLI.join(', ')}.`);
+  if (sub && legacy && sub !== 'claude') return invalid(`AI_SUB_PROVIDER is ${sub}, but CLAUDE_CLI_ENABLED=1 asks for the Claude CLI. Remove one of them from .env.`);
+  if (legacy) sub = 'claude';
+  if (only && sub && sub !== provider) return invalid(`AI_PROVIDER is ${provider}, but ${legacy ? 'CLAUDE_CLI_ENABLED=1' : 'AI_SUB_PROVIDER'} asks for ${sub}. Keep one of them in .env.`);
+
+  // With a CLI in AI_PROVIDER no API is set up at all, so a key that is also there can never be billed.
+  const api = only ? null : readApi(val, provider), subscription = only || sub ? readCli(val, only ? provider : sub, only) : null, wanted = val('AI_MODE').toLowerCase();
   const error = api?.error ?? subscription?.error
     ?? (!['', 'api', 'subscription'].includes(wanted) ? 'AI_MODE in .env is not valid. Use api or subscription, or leave it empty.'
-      : wanted === 'subscription' && !subscription ? 'AI_MODE is subscription, but CLAUDE_CLI_ENABLED is not 1. Set CLAUDE_CLI_ENABLED=1 in .env or remove AI_MODE.'
-      : wanted === 'api' && !api ? 'AI_MODE is api, but no AI provider key is set. Add one in .env or remove AI_MODE.' : '');
-  if (error) return { state: 'invalid', error, secrets, api: null, subscription: null, defaultMode: '' };
+      : wanted === 'subscription' && !subscription ? 'AI_MODE is subscription, but no subscription CLI is set up. Set AI_SUB_PROVIDER in .env to agy, claude or codex, or remove AI_MODE.'
+      : wanted === 'api' && !api ? `AI_MODE is api, but ${only ? 'AI_PROVIDER names a subscription CLI' : 'no AI provider key is set'}. Set up an API in .env or remove AI_MODE.` : '');
+  if (error) return invalid(error);
   return { state: api || subscription ? 'ready' : 'disabled', error: '', secrets, api, subscription, defaultMode: api && subscription ? wanted || 'api' : api ? 'api' : subscription ? 'subscription' : '' };
 }
-/** The Claude CLI on this machine. Off unless asked for, because it spends the owner's plan. */
-function readCli(val) {
-  if (val('CLAUDE_CLI_ENABLED') !== '1') return null;
-  const c = { provider: 'claude-cli', label: 'Claude CLI', web: true, bin: val('CLAUDE_BIN') || 'claude', planModel: val('CLAUDE_PLAN_MODEL') || 'sonnet', scoutModel: val('CLAUDE_SCOUT_MODEL') || 'sonnet', effort: val('CLAUDE_EFFORT').toLowerCase() };
-  // It runs in an empty folder of its own, so a path from here would not be found there.
-  if (/[\\/]/.test(c.bin) && !isAbsolute(c.bin)) return { error: 'CLAUDE_BIN in .env must be a command name, such as claude, or a full path.' };
-  if (![c.planModel, c.scoutModel].every((m) => /^[a-z0-9][\w.:[\]-]*$/i.test(m))) return { error: 'CLAUDE_PLAN_MODEL and CLAUDE_SCOUT_MODEL in .env must be model names, such as sonnet.' };
-  if (c.effort && !EFFORTS.includes(c.effort)) return { error: `CLAUDE_EFFORT in .env is not valid. Use one of: ${EFFORTS.join(', ')}, or leave it empty.` };
-  return c;
-}
-function readApi(val) {
-  const invalid = (error) => ({ error });
-  const names = Object.keys(PROVIDERS), found = names.filter((p) => val(PROVIDERS[p].detect));
-  let provider = val('AI_PROVIDER').toLowerCase();
-  if (provider && !names.includes(provider)) return invalid(`AI_PROVIDER in .env is not a known provider. Use one of: ${names.join(', ')}.`);
-  if (!provider) {
-    if (!found.length) return null;
-    // Guessing here could bill the wrong account.
-    if (found.length > 1) return invalid(`More than one AI provider is set up (${found.join(', ')}). Set AI_PROVIDER in .env to pick one.`);
-    [provider] = found;
+/** The models of one way in: { planModel, scoutModel, models } or { error }. Each list names the settings that count, the first one that is filled in wins. */
+function readModels(val, provider, { plan, scout, more }) {
+  const p = PROVIDERS[provider], cli = !p.detect, split = (k) => val(k).split(',').map((s) => s.trim()).filter(Boolean);
+  // To a program, a name that starts with a dash would be an option.
+  const bad = (m) => m.length > 120 || /\p{Cc}/u.test(m) || (cli && m.startsWith('-'));
+  const set = [...new Set([...plan, ...scout])].map((k) => [k, val(k) ? [val(k)] : []]).concat(more.map((k) => [k, split(k)]));
+  for (const [k, names] of set) {
+    if (names.some(bad)) return { error: `${k} in .env must be ${more.includes(k) ? 'model names' : 'a model name'} of 120 characters or less${more.includes(k) ? ', separated by commas' : ''}${cli ? ', not starting with a dash' : ''}.` };
+    if (provider === 'agy' && names.some((m) => ORCHESTRATOR.test(m))) return { error: `${k} in .env cannot name an Orchestrator model. Those run several agents with tools, which Gift Scout does not allow.` };
   }
-  const { label, detect, ...defaults } = PROVIDERS[provider];
+  const first = (keys) => keys.map(val).find(Boolean), planModel = first(plan) ?? p.plan, scoutModel = first(scout) ?? p.scout;
+  const models = [...new Set([planModel, scoutModel, ...p.models, ...set.flatMap(([, names]) => names)].filter(Boolean))];
+  if (models.length > MAX_MODELS) return { error: `${more.join(' and ')} in .env makes the list too long. Settings can offer ${MAX_MODELS} models in all, its own included.` };
+  return { planModel, scoutModel, models };
+}
+/** A program name to look up in PATH, or a full path. No shell ever sees it, and nothing that would mean something to one is accepted. */
+const isBinary = (s) => !/[\s\p{Cc}"'`$&|;<>()[\]{}*?!~#%^\\]/u.test(s) && !s.startsWith('-') && (!s.includes('/') || s.startsWith('/'));
+/** A CLI on this machine. Never used just because it is installed: it spends the owner's plan. only: AI_PROVIDER names it, so the general model settings are meant for it. */
+function readCli(val, provider, only) {
+  const legacy = (k) => (provider === 'claude' ? [k] : []), general = (...k) => (only ? k : []);
+  const { error, ...models } = readModels(val, provider, { plan: ['AI_SUB_PLAN_MODEL', 'AI_SUB_MODEL', ...general('AI_PLAN_MODEL', 'AI_MODEL'), ...legacy('CLAUDE_PLAN_MODEL')],
+    scout: ['AI_SUB_SCOUT_MODEL', 'AI_SUB_MODEL', ...general('AI_SCOUT_MODEL', 'AI_MODEL'), ...legacy('CLAUDE_SCOUT_MODEL')], more: ['AI_SUB_MODELS', ...general('AI_MODELS')] });
+  if (error) return { error };
+  const setting = `${provider.toUpperCase()}_BIN`, c = { provider, label: PROVIDERS[provider].label, web: true, bin: val(setting) || provider, ...models };
+  if (!isBinary(c.bin)) return { error: `${setting} in .env must be a command name, such as ${provider}, or a full path, without spaces or special characters.` };
+  if (provider === 'claude') {
+    const effort = val('CLAUDE_EFFORT').toLowerCase();
+    return effort && !EFFORTS.includes(effort) ? { error: `CLAUDE_EFFORT in .env is not valid. Use one of: ${EFFORTS.join(', ')}, or leave it empty.` } : { ...c, effort };
+  }
+  if (provider === 'codex') return c;
+  const quotaReserve = Number(val('AGY_QUOTA_RESERVE') || 0.03), requireTier = val('AGY_REQUIRE_TIER');
+  if (!(quotaReserve >= 0 && quotaReserve <= 0.95)) return { error: 'AGY_QUOTA_RESERVE in .env must be a share from 0 to 0.95, like 0.03. 0 turns the check off.' };
+  if (requireTier.length > 120 || /\p{Cc}/u.test(requireTier)) return { error: 'AGY_REQUIRE_TIER in .env must be a plan name of 120 characters or less.' };
+  return { ...c, quotaReserve, requireTier };
+}
+function readApi(val, asked) {
+  const invalid = (error) => ({ error });
+  const found = API.filter((p) => val(PROVIDERS[p].detect)), provider = asked || found[0];
+  if (!provider) return null;
+  // Guessing here could bill the wrong account.
+  if (!asked && found.length > 1) return invalid(`More than one AI provider is set up (${found.join(', ')}). Set AI_PROVIDER in .env to pick one.`);
+  const { label, detect } = PROVIDERS[provider];
   if (!val(detect)) return invalid(`AI_PROVIDER is ${provider}, but ${detect} is empty. Set it in .env.`);
-  const c = { provider, label, web: provider !== 'openai-compatible', apiKey: val(detect), baseUrl: '', outputMode: 'auto',
-    planModel: val('AI_PLAN_MODEL') || val('AI_MODEL') || defaults.plan, scoutModel: val('AI_SCOUT_MODEL') || val('AI_MODEL') || defaults.scout };
+  const models = readModels(val, provider, { plan: ['AI_PLAN_MODEL', 'AI_MODEL'], scout: ['AI_SCOUT_MODEL', 'AI_MODEL'], more: ['AI_MODELS'] });
+  if (models.error) return models;
+  const c = { provider, label, web: provider !== 'openai-compatible', apiKey: val(detect), baseUrl: '', outputMode: 'auto', ...models };
   if (provider !== 'openai-compatible') return c;
 
   const raw = val(detect), url = URL.canParse(raw) ? new URL(raw) : null;
@@ -67,7 +106,7 @@ function readApi(val) {
   if (!url || !['http:', 'https:'].includes(url.protocol)) return invalid('AI_BASE_URL must be a full http:// or https:// address, such as http://127.0.0.1:11434/v1.');
   if (url.username || url.password) return invalid('AI_BASE_URL must not contain a username or password. Put the key in AI_API_KEY instead.');
   if (/\/chat\/completions\/*$/i.test(url.pathname)) return invalid('AI_BASE_URL must stop before /chat/completions, such as http://127.0.0.1:11434/v1.');
-  if (!val('AI_MODEL')) return invalid('AI_BASE_URL needs a model name. Set AI_MODEL in .env to a model your server offers.');
+  if (!c.planModel || !c.scoutModel) return invalid('AI_BASE_URL needs a model name. Set AI_MODEL in .env to a model your server offers, or both AI_PLAN_MODEL and AI_SCOUT_MODEL.');
   const outputMode = val('AI_OUTPUT_MODE').toLowerCase() || 'auto';
   if (!OUTPUT_MODES.includes(outputMode)) return invalid(`AI_OUTPUT_MODE in .env is not valid. Use one of: ${OUTPUT_MODES.join(', ')}.`);
   return { ...c, apiKey: val('AI_API_KEY'), baseUrl: url.href.replace(/\/+$/, ''), outputMode };
@@ -81,7 +120,6 @@ const SAYS_NO = /unsupported|incompatible|cannot|can't|(?:not|n't) (?:currently 
 /** A 400 that says the server will not do this response format, as opposed to a bad model or a prompt that is too long. */
 const refusesFormat = (status, words) => status === 400 && NAMES_FORMAT.test(words) && SAYS_NO.test(words);
 const formatRefused = (e) => e instanceof AiError && e.formatRefused === true;
-const jsonOnly = (schema) => `\n\nAnswer with one JSON object and nothing else. It must match this JSON schema:\n${JSON.stringify(schema)}`;
 
 /** Reads the JSON out of an answer that may sit in a code fence or behind a sentence. */
 export function parseJson(text) {
@@ -90,30 +128,28 @@ export function parseJson(text) {
   return undefined;
 }
 
-const CHILD_ENV = ['HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'TZ', 'XDG_RUNTIME_DIR'];
-/** A CLI search opens the pages itself, one after the other, so it gets longer than an API call. */
+/** A CLI search looks at many results one after the other, so it gets longer than an API call. */
 const CLI_MS = { scout: 15 * 60_000, other: 5 * 60_000 };
-const CLI_MAX_BYTES = 4 * 1024 * 1024; // stdout and stderr together; a full answer is a few hundred kilobytes at most
-const running = new Set(); // { child, dir } of every Claude CLI process that has not finished
-/** Each one leads its own process group, so whatever it started ends with it. */
-function endCli({ child }) {
-  // Never 0 or 1: as a group, those mean our own and everybody.
-  if (child.pid > 1) try { process.kill(-child.pid, 'SIGKILL'); return; } catch { /* gone already, or no groups on this system */ }
-  try { child.kill('SIGKILL'); } catch { /* never started */ }
-}
-/** For a process that is about to exit, so nothing here waits. */
-export function killAll() {
-  for (const one of running) { endCli(one); try { rmSync(one.dir, { recursive: true, force: true }); } catch { /* the system empties its temp folder */ } }
-  running.clear();
-}
-process.on('exit', killAll);
 
-/** savedMode: the choice made on the Settings page, or null. Asked for every time, so a change there needs no restart. */
-export function createAi({ config, spend, savedMode = () => null, fetchImpl = (...a) => fetch(...a), spawnImpl = spawn }) {
+/**
+ * savedMode() and savedModel(kind, mode, provider) are the choices made on the Settings page, or null. Asked for every time, so a change there needs no restart.
+ * env is what a CLI may get a few harmless variables from, never a key. log gets a CLI's own words when it fails.
+ */
+export function createAi({ config, spend, dataDir, env = process.env, savedMode = () => null, savedModel = () => null, fetchImpl = (...a) => fetch(...a), log = console.error }) {
   const { label, provider } = config.api ?? {}, setUp = ['subscription', 'api'].filter((m) => config[m]);
-  const mode = () => { const m = setUp.length > 1 ? savedMode() : null; return setUp.includes(m) ? m : config.defaultMode; };
-  /** What pages may show. Never a key. */
-  const describe = (m) => { const c = config[m] ?? {}; return { state: config.state, error: config.error, mode: m, provider: c.provider ?? '', label: c.label ?? '', planModel: c.planModel ?? '', scoutModel: c.scoutModel ?? '', web: !!c.web }; };
+  const cli = config.subscription && createCli({ c: config.subscription, dataDir, env });
+  /** What pages may show, and the route one search or chat turn takes from start to end. Never a key. A saved model that is not on offer any more falls back to the one from .env, never to another provider. */
+  function describe(m) {
+    const c = config[m] ?? {}, model = (kind, standard) => { const s = c.models?.length ? savedModel(kind, m, c.provider) : null; return c.models?.includes(s) ? s : standard ?? ''; };
+    return Object.freeze({ state: config.state, error: config.error, mode: m, provider: c.provider ?? '', label: c.label ?? '', planModel: model('plan', c.planModel), scoutModel: model('scout', c.scoutModel), models: Object.freeze([...c.models ?? []]), web: !!c.web });
+  }
+  /** The way in use right now. A saved choice that is gone from .env stops here: the other way would spend something that was not chosen. */
+  function current() {
+    const saved = config.state === 'ready' ? savedMode() : null;
+    if (saved === null || setUp.includes(saved)) return describe(saved ?? config.defaultMode);
+    const name = { subscription: 'Subscription', api: 'API' }[saved] ?? 'unknown';
+    return Object.freeze({ ...describe(''), state: 'unavailable', error: `Your saved AI mode (${name}) is no longer configured in .env. Pick an available AI mode in Settings to resume AI features.` });
+  }
   /** Provider text made safe to show: keys removed, one line, short. */
   function safeText(text) {
     let s = String(text ?? '');
@@ -155,62 +191,8 @@ export function createAi({ config, spend, savedMode = () => null, fetchImpl = (.
     return json;
   }
 
-  /** Runs the CLI once: the question on stdin, because everybody on this machine can read the arguments of a process. */
-  async function runCli(args, { input = '', signal, deadline, maxBytes }) {
-    const who = config.subscription.label, end = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    if (end.aborted) throw late(who, signal);
-    const dir = mkdtempSync(join(tmpdir(), 'gift-scout-'));
-    let one, stop;
-    try {
-      return await new Promise((resolve, reject) => {
-        // Only what it needs to find its own sign-in. Our password and keys stay here.
-        const child = spawnImpl(config.subscription.bin, args, { cwd: dir, detached: true, stdio: ['pipe', 'pipe', 'pipe'], env: Object.fromEntries(CHILD_ENV.filter((k) => process.env[k]).map((k) => [k, process.env[k]])) });
-        const out = [], err = [], text = (parts) => Buffer.concat(parts).toString('utf8'); let bytes = 0;
-        one = { child, dir }; running.add(one);
-        child.on('error', (e) => reject(new AiError(e?.code === 'ENOENT' ? `${who} was not found. Install Claude Code and sign in, or set CLAUDE_BIN in .env to its full path.` : `${who} could not start (${safeText(e?.code ?? 'unknown error')}).`)));
-        child.on('exit', () => endCli(one)); // a helper it left behind may hold the output open, and then there would be no close
-        child.on('close', (code) => resolve({ code, out: text(out), err: text(err) }));
-        stop = () => { endCli(one); reject(late(who, signal)); }; end.addEventListener('abort', stop, { once: true });
-        for (const [parts, stream] of [[out, child.stdout], [err, child.stderr]]) stream.on('data', (d) => {
-          bytes += d.length;
-          if (bytes <= maxBytes) parts.push(d); else { endCli(one); reject(new AiError(`${who} sent far more than an answer should hold, so it was stopped. Try again.`)); }
-        });
-        child.stdin.on('error', () => {}); // it ended before it read the question; the exit says why
-        child.stdin.end(input);
-      });
-    } catch (e) { throw e instanceof AiError ? e : new AiError(`${who} could not start (${safeText(e?.code ?? 'unknown error')}).`); } finally {
-      if (one) endCli(one); // however it ended
-      running.delete(one); if (stop) end.removeEventListener('abort', stop);
-      await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
-    }
-  }
-  /** The CLI can also run on an API account. The monthly limit does not see it, so anything but a confirmed subscription stops here. */
-  async function needSubscription(signal) {
-    const { out, code } = await runCli(['auth', 'status'], { signal, deadline: AbortSignal.timeout(10_000), maxBytes: 64 * 1024 });
-    let s; try { s = JSON.parse(out); } catch { /* an old version, or a crash */ }
-    // What it said is never repeated: it holds an email address.
-    const no = (why) => new AiError(`${config.subscription.label} ${why} Nothing was sent. Run "claude auth login" in a terminal, sign in with your Claude subscription, then try again.`);
-    if (s?.loggedIn === false) throw no('is not signed in.');
-    if (s?.loggedIn !== true || code !== 0) throw no('did not confirm which account it uses.');
-    if (s.authMethod !== 'claude.ai' || typeof s.subscriptionType !== 'string' || !s.subscriptionType) throw no('is not signed in to a Claude subscription, so this could be billed to an API account.');
-  }
-
-  // One adapter per provider: sends the question in its shape, returns { text, sources }, or { data } when it is parsed already.
+  // One adapter per API: sends the question in its shape, returns { text, sources }.
   const adapters = {
-    /** No spend reservation: this runs on the owner's Claude plan, not on an API bill. */
-    async 'claude-cli'({ system, user, schema, web, model, signal, deadline }) {
-      await needSubscription(signal);
-      const { effort, label: who } = config.subscription;
-      const { code, out, err } = await runCli(['-p', '--model', model, ...(effort && !/haiku/i.test(model) ? ['--effort', effort] : []), '--tools', web ? 'WebSearch,WebFetch' : '',
-        ...(web ? ['--allowedTools', 'WebSearch,WebFetch', '--disallowedTools', 'WebFetch(domain:localhost),WebFetch(domain:127.0.0.1),WebFetch(domain:[::1])'] : []),
-        '--system-prompt', system, '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--output-format', 'json', '--json-schema', JSON.stringify(schema)], { input: user, signal, deadline, maxBytes: CLI_MAX_BYTES });
-      let reply; try { reply = JSON.parse(out); } catch { /* a crash, or an old version */ }
-      if (Array.isArray(reply)) reply = reply.at(-1); // with "verbose" on in the owner's CLI, the result is the last of a list
-      if (code !== 0 || reply?.is_error) { const said = safeText(reply?.result || reply?.subtype || err || out); throw new AiError(`${who} returned an error${said ? `: ${said}` : '.'}`); }
-      if (!reply || typeof reply !== 'object') throw new AiError(`${who} sent a reply that is not JSON.`);
-      return { data: reply.structured_output ?? undefined, text: typeof reply.result === 'string' ? reply.result : '' };
-    },
-
     async gemini({ system, user, schema, web, ...q }) {
       const ask = async (structured) => {
         const reply = await send({ ...q, web, url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(q.model)}:generateContent`, headers: { 'x-goog-api-key': config.api.apiKey }, body: {
@@ -275,25 +257,32 @@ export function createAi({ config, spend, savedMode = () => null, fetchImpl = (.
     },
   };
 
+  /** No spend reservation: this runs on the owner's plan, not on an API bill. Whatever goes wrong here ends the question; an API never takes over. */
+  async function askCli({ model, kind, timeoutMs, ...q }) {
+    try { return { text: await cli({ ...q, model, timeoutMs: Math.max(timeoutMs, CLI_MS[kind] ?? CLI_MS.other) }) }; } catch (e) {
+      const { code, detail } = e instanceof CliError ? e : new CliError('crashed', e?.message);
+      if (code === 'stopped') throw new AiError('Stopped.', 'stopped');
+      if (detail) log(`${config.subscription.label} failed (${code}): ${safeText(detail)}`);
+      throw new AiError(cliMessage(code, config.subscription, model));
+    }
+  }
+
   return {
-    /** The way in use right now. A getter, because Settings can change it at any moment. */
-    get status() { return describe(mode()); },
+    /** state: ready | disabled | invalid | unavailable. A getter, because Settings can change it at any moment. */
+    get status() { return current(); },
     /** Every way that is set up, by mode. With two of them, Settings offers the choice. */
-    modes: Object.fromEntries(setUp.map((m) => [m, describe(m)])),
-    ready: config.state === 'ready',
-    /** kind: plan | scout | pick | profile. Resolves to { data, sources }; every failure is an Error with a message fit to show. mode: a search passes the one it began with. */
-    async ask({ kind, name, system, user, schema, web = false, maxTokens, timeoutMs, signal, runId = null, mode: m = mode() }) {
-      if (config.state !== 'ready') throw new AiError(config.error || NOT_CONFIGURED, 'not_configured');
-      const c = config[m], ms = m === 'subscription' ? Math.max(timeoutMs, CLI_MS[kind] ?? CLI_MS.other) : timeoutMs;
-      const answer = await adapters[c.provider]({ kind, name, system, user, web: web && c.web, maxTokens, signal, runId, schema: providerSchema(schema),
-        model: kind === 'scout' ? c.scoutModel : c.planModel, deadline: AbortSignal.timeout(ms) }); // one deadline for every request of this question
-      let { data } = answer;
-      if (data === undefined) {
-        if (!answer.text.trim()) throw new AiError(`${c.label} sent an empty answer. Try again.`);
-        data = parseJson(answer.text);
-        if (data === undefined) throw new AiError(`${c.label} sent an answer that is not valid JSON. Try again, or use a different model.`);
-      }
-      try { return { data: validate(schema, data), sources: answer.sources ?? [] }; } catch (e) { throw new AiError(`${c.label} sent an answer in the wrong shape (${safeText(e.message)}). Try again, or use a different model.`); }
+    get modes() { return Object.fromEntries(setUp.map((m) => [m, describe(m)])); },
+    get ready() { return current().state === 'ready'; },
+    /** kind: plan | scout | pick | profile. Resolves to { data, sources }; every failure is an Error with a message fit to show. route: ai.status as it was when a search began, so that all its questions go the same way. */
+    async ask({ kind, name, system, user, schema, web = false, maxTokens, timeoutMs, signal, runId = null, route = current() }) {
+      if (route.state !== 'ready') throw new AiError(route.error || NOT_CONFIGURED, 'not_configured');
+      const q = { kind, system, user, web: web && route.web, signal, schema: providerSchema(schema), model: kind === 'scout' ? route.scoutModel : route.planModel };
+      const answer = route.mode === 'subscription' ? await askCli({ ...q, timeoutMs })
+        : await adapters[route.provider]({ ...q, name, maxTokens, runId, deadline: AbortSignal.timeout(timeoutMs) }); // one deadline for every request of this question
+      if (!answer.text.trim()) throw new AiError(`${route.label} sent an empty answer. Try again.`);
+      const data = parseJson(answer.text);
+      if (data === undefined) throw new AiError(`${route.label} sent an answer that is not valid JSON. Try again, or use a different model.`);
+      try { return { data: validate(schema, data), sources: answer.sources ?? [] }; } catch (e) { throw new AiError(`${route.label} sent an answer in the wrong shape (${safeText(e.message)}). Try again, or use a different model.`); }
     },
   };
 }

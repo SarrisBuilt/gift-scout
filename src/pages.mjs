@@ -42,7 +42,7 @@ ${nav && html`<nav aria-label="Main">${tab('/', 'Home')}${tab('/saved', 'Tracker
   const occasionSelect = (rows, { withPerson = false } = {}) => html`<label>Occasion<select name="occasion_id" ${withPerson && html`data-occasions`}><option value="">Any time</option>${rows.map(({ o, when }) => html`<option value="${o.id}" data-person="${o.person_id}">${withPerson && `${o.person_name}: `}${occName(o)}${when && `, ${pretty(when)}`}</option>`)}</select></label>`;
   const bar = (spent, max, label) => (max ? html`<div class="bar ${spent > max ? 'over' : ''}"><progress max="${max}" value="${Math.min(spent, max)}" aria-label="${label}"></progress><span class="data">${cash(spent)} of ${cash(max)}</span></div>` : spent > 0 && html`<p class="data">${cash(spent)} spent</p>`);
 
-  const aiNote = () => (ai.status.state !== 'ready' ? html`<div class="note"><strong>AI is not set up yet</strong><p>${ai.status.error || NOT_CONFIGURED} Clues, links, prices, the tracker and the calendar all work without it.</p></div>`
+  const aiNote = () => (ai.status.state !== 'ready' ? html`<div class="note"><strong>${ai.status.state === 'unavailable' ? 'AI is paused' : 'AI is not set up yet'}</strong><p>${ai.status.error || NOT_CONFIGURED} Clues, links, prices, the tracker and the calendar all work without it.</p></div>`
     : !ai.status.web && html`<div class="note"><strong>Brainstorm only</strong><p>${ai.status.planModel} on your own server cannot browse the web, so it suggests from memory. Any link it gives is still checked against the shop's page.</p></div>`);
 
   // --- pieces -----------------------------------------------------------------
@@ -209,19 +209,27 @@ ${r.outbound_json && html`<details><summary>What the AI was told</summary><pre>$
 ${list.length ? cards(list) : html`<p class="empty">Nothing here yet. Save a gift from a search, or paste a link on Home.</p>`}`, { path: '/saved', flash });
   }
 
-  /** With two ways set up, a choice. With one, what it is comes from the list below and this says how to get the other. */
+  /** With two ways set up, a choice. With one, what it is comes from the list below and this says how to get the other. When the saved way is gone, what is left has to be chosen on purpose, even if it is only one. */
   function aiMode() {
-    const { subscription, api } = ai.modes;
+    const { subscription, api } = ai.modes, paused = ai.status.state === 'unavailable';
     if (!subscription && !api) return '';
-    if (!subscription || !api) return html`<p class="fine">${api ? 'Runs on your API key. Set CLAUDE_CLI_ENABLED=1 in .env as well' : 'Runs on your Claude subscription, and only while the Claude CLI is signed in to a Claude.ai subscription account. Add an API key in .env as well'}, and you can switch between Subscription and API here.</p>`;
-    const choice = (value, title, hint) => html`<label class="vibe"><input type="radio" name="mode" value="${value}" ${ai.status.mode === value && html`checked`}><span><strong>${title}</strong><small>${hint}</small></span></label>`;
-    return html`<form method="post" action="/settings/ai-mode" class="stack"><fieldset class="vibes"><legend>Run the AI on</legend>${choice('subscription', `Subscription (${subscription.label})`, '$0 API cost, runs on your Claude subscription (slower searches)')}
-${choice('api', `API (${api.label})`, `Fast (~1 min searches), billed to your API key (${config.monthlyBudgetUsd > 0 ? 'guarded by MONTHLY_BUDGET_USD' : 'no monthly limit set'})`)}</fieldset><button class="btn">Save AI mode</button></form>
-<p class="fine">Applies at once, to the next chat turn or search. A search that is running finishes on what it started with. The subscription is used only while the Claude CLI is signed in to a Claude.ai subscription account.</p>`;
+    const signedIn = subscription && `The subscription is used only while the ${subscription.label} is signed in to one.`;
+    if (!paused && (!subscription || !api)) return html`<p class="fine">${api ? 'Runs on your API key. Set AI_SUB_PROVIDER to agy, claude or codex in .env as well' : `Runs on your subscription. ${signedIn} Add an API key in .env as well, with the CLI in AI_SUB_PROVIDER`}, and you can switch between Subscription and API here.</p>`;
+    const choice = (value, title, hint) => html`<label class="vibe"><input type="radio" name="mode" value="${value}" required ${ai.status.mode === value && html`checked`}><span><strong>${title}</strong><small>${hint}</small></span></label>`;
+    return html`<form method="post" action="/settings/ai-mode" class="stack"><fieldset class="vibes"><legend>${paused ? 'Pick what to run the AI on from now on' : 'Run the AI on'}</legend>${subscription && choice('subscription', `Subscription (${subscription.label})`, 'Uses the limits of your plan, not your API key (slower searches)')}
+${api && choice('api',`API (${api.label})`, `Fast (~1 min searches), billed to your API key (${config.monthlyBudgetUsd > 0 ? 'guarded by MONTHLY_BUDGET_USD' : 'no monthly limit set'})`)}</fieldset><button class="btn">Save AI mode</button></form>
+<p class="fine">Applies at once, to the next chat turn or search. A search that is running finishes on what it started with.${signedIn && ` ${signedIn} When it fails, the API key does not take over.`}</p>`;
+  }
+  /** One choice per kind of work, for the way in use. */
+  function aiModels() {
+    const { mode, models, planModel, scoutModel } = ai.status;
+    const select = (name, label, now) => html`<label>${label}<select name="${name}">${models.map((m) => html`<option value="${m}" ${m === now && html`selected`}>${m}</option>`)}</select></label>`;
+    return html`<form method="post" action="/settings/ai" class="stack"><input type="hidden" name="mode" value="${mode}"><div class="two">${select('plan_model', 'Planning, choosing, profile chat model', planModel)}${select('scout_model', 'Searching model', scoutModel)}</div><button class="btn">Save models</button></form>
+<p class="fine">For ${ai.status.label}, from the next chat turn or search. To add a model to the list, set ${mode === 'subscription' ? 'AI_SUB_MODELS' : 'AI_MODELS'} in .env.${Object.keys(ai.modes).length === 1 && ` Saving also keeps the AI on ${mode === 'subscription' ? 'your subscription' : 'your API key'} if you set up another way later.`}</p>`;
   }
 
   const settings = ({ used, feedUrl, signOut, flash }) => layout('Settings', html`<h1>Settings</h1>
-<section class="card"><h2>AI</h2>${aiNote()}${aiMode()}${ai.status.state === 'ready' && html`<dl class="facts"><div><dt>Provider</dt><dd>${ai.status.label}</dd></div><div><dt>Planning, choosing, profile chat</dt><dd class="data">${ai.status.planModel}</dd></div><div><dt>Searching</dt><dd class="data">${ai.status.scoutModel}</dd></div><div><dt>Web search</dt><dd>${ai.status.web ? 'Built in' : 'Not available, brainstorm only'}</dd></div></dl>`}
+<section class="card"><h2>AI</h2>${aiNote()}${aiMode()}${ai.status.state === 'ready' && html`<dl class="facts"><div><dt>Provider</dt><dd>${ai.status.label}</dd></div><div><dt>Web search</dt><dd>${ai.status.web ? 'Built in' : 'Not available, brainstorm only'}</dd></div></dl>${aiModels()}`}
 <h3>Estimated this month</h3>${config.monthlyBudgetUsd > 0 ? html`<div class="bar"><progress max="${config.monthlyBudgetUsd}" value="${Math.min(used, config.monthlyBudgetUsd)}" aria-label="Estimated AI spend this month"></progress><span class="data">$${used.toFixed(2)} of $${config.monthlyBudgetUsd}</span></div>` : html`<p class="data">$${used.toFixed(2)}, no limit set</p>`}
 <p class="fine">A careful estimate made on this computer from public prices of ${AS_OF}, not a bill. It stops new API calls at MONTHLY_BUDGET_USD. Set a hard limit with your provider too.${ai.modes.subscription && ' What runs on your subscription is not counted here.'}</p></section>
 <section class="card"><h2>Calendar feed</h2><p>Subscribe to this link in Apple Calendar, Google Calendar or Outlook to see every occasion, with reminders 14 and 3 days before. It never mentions a gift.</p><label>Private link<input readonly value="${feedUrl}" data-copy></label>
