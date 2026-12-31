@@ -1,0 +1,14 @@
+{
+  "name": "gift-scout",
+  "version": "1.0.0",
+  "description": "Self-hosted gift vault, AI gift scout and gift profiler on your own API key or Claude subscription. No npm dependencies.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test",
+    "reset-ics-token": "node bin/reset-ics-token.mjs",
+    "hash-password": "node bin/hash-password.mjs"
+  }
+}
