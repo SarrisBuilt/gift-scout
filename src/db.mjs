@@ -66,6 +66,13 @@ CREATE TABLE spend (
   kind TEXT NOT NULL CHECK (kind IN ('plan','scout','pick','profile')), est_usd REAL NOT NULL, actual_usd REAL,
   run_id INTEGER REFERENCES run(id), created_at TEXT NOT NULL DEFAULT (datetime('now'))) STRICT;
 CREATE INDEX spend_month ON spend(month);
+`, `
+ALTER TABLE run ADD COLUMN tier TEXT NOT NULL DEFAULT 'any';
+ALTER TABLE run ADD COLUMN pause_after_plan INTEGER NOT NULL DEFAULT 0;
+-- The angles in full, as the scouts get them. angles_json is the short form for the progress list.
+ALTER TABLE run ADD COLUMN plan_angles_json TEXT NOT NULL DEFAULT '[]';
+-- The AI mode, provider and models chosen when the search was started. Empty only for one queued before this column existed.
+ALTER TABLE run ADD COLUMN route_json TEXT NOT NULL DEFAULT '';
 `];
 
 export const dbFile = (dataDir) => join(dataDir, 'gift-scout.db');

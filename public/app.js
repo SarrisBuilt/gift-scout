@@ -64,7 +64,7 @@ function chat(box) {
   });
 }
 
-/** A running search: new angles and log lines appear in place, the finished page is loaded once. */
+/** A search at work: new angles and log lines appear in place. Once it needs the buyer or has ended, the page is loaded again. */
 function watch(box) {
   if (!box) return;
   const log = box.querySelector('[data-log]'), angles = box.querySelector('[data-angles]'), status = box.querySelector('[data-status]');
@@ -75,8 +75,8 @@ function watch(box) {
       if (res.status === 401) return location.reload();
       if (res.ok) {
         const run = await res.json();
-        if (!['queued', 'running'].includes(run.status)) return location.reload();
-        status.textContent = run.status === 'queued' ? 'Waiting for another search to finish' : 'Searching';
+        if (!['queued', 'planning', 'queued_scout', 'running'].includes(run.status)) return location.reload();
+        if (status.textContent !== run.label) status.textContent = run.label;
         for (const line of run.log.slice(log.children.length)) log.append(item(line));
         run.angles.forEach((a, i) => {
           let li = angles.children[i];

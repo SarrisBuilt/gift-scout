@@ -23,6 +23,9 @@ Someone mentions in March that their gloves have a hole. Gift Scout still knows 
 
 - **Gift profiler:** start with a name and chat. It asks one or two sharp questions at a time and fills in the profile as you talk. Every update is shown, with one-tap Undo.
 - **Gift scout:** plans four angles, searches the web for each, opens every shop page itself, and ranks what survives. Pick the kind of gift: balanced, everyday luxury, sentimental, shared experience, or unexpected.
+- **You see the angles first:** **Plan 4 angles first** stops after planning. Reword, drop or add angles (up to four), then send the scout out. Other searches go on meanwhile. **Find gifts now** skips this.
+- **Size of the gift:** any price, main centerpiece, mid-tier, or small add-on. The scout aims for that part of your budget and never outside it.
+- **Teach it with one tap:** **More like this** on any gift starts a search in the same spirit. **Not for them** offers quick reasons (Too cheap, Too generic, Wrong style, Already has similar, Too weird) that the next search takes into account.
 - **Verified means verified:** a price in your currency read from the shop's own page, matching product, in stock, every version inside the budget. Everything else is listed under "Confirm before buying".
 
 ## Quickstart
@@ -114,7 +117,7 @@ GEMINI_API_KEY=your-key
 AI_SUB_PROVIDER=codex
 ```
 
-Switch between Subscription and API in Settings at any time, without a restart. A running search finishes on what it started with. `AI_MODE` says which one is used until you choose.
+Switch between Subscription and API in Settings at any time, without a restart. A search keeps the way and the models it was started with, also while it waits or is in review. If you take those out of `.env` meanwhile, it stops with a message. `AI_MODE` says which one is used until you choose.
 
 If you take the one you chose out of `.env`, the AI pauses. It does not move to the other one until you choose that in Settings. With only one set up, saving a model in Settings counts as choosing it.
 
@@ -122,11 +125,11 @@ If you take the one you chose out of `.env`, the AI pauses. It does not move to 
 
 ### Choosing a model
 
-Settings has one list for planning, choosing and the profile chat, and one for searching. Each provider keeps its own choice. `AI_MODELS` (for an API) and `AI_SUB_MODELS` (for the CLI) add models to the lists, up to 20 in all.
+Settings has one list for planning, choosing and the profile chat, and one for searching. Each provider keeps its own choice. `AI_MODELS` (for an API) and `AI_SUB_MODELS` (for the CLI) add models to the lists, up to 20 in all. **Model for this search** on the search page picks others for one search only.
 
 ### What an API key costs
 
-You pay the provider directly. One search is one planning call, four web searches and one choosing call.
+You pay the provider directly. One search is one planning call, up to four web searches (one per angle) and one choosing call.
 
 `MONTHLY_BUDGET_USD` (10 by default, 0 turns it off) stops new AI calls once the month's estimate would pass it. How it works:
 

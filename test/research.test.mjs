@@ -14,7 +14,7 @@ const pick = (id, why = 'good') => ({ id, why, unusual: '', watch_out: '' });
 /** answers: { plan, scout, pick }, each a value or a function of the question. */
 function setup(answers, { web = true, ready = true, checkLink = link, budgetUsd = 10, ...rest } = {}) {
   const db = openDb(':memory:'), asked = [], spend = createSpend(db, { budgetUsd });
-  const ai = { ready, status: { provider: 'gemini', planModel: 'gemini-3.5-flash-lite', scoutModel: 'gemini-3.5-flash-lite', web, error: '' }, ask: async (q) => { asked.push(q); const a = answers[q.kind]; return { sources: [], ...(typeof a === 'function' ? await a(q, asked.filter((x) => x.kind === q.kind).length) : { data: a }) }; } };
+  const status = { mode: 'api', provider: 'gemini', planModel: 'gemini-3.5-flash-lite', scoutModel: 'gemini-3.5-flash-lite', models: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'], web, error: '' }, ai = { ready, status, resolveRoute: (r) => ({ ...status, ...r }), ask: async (q) => { asked.push(q); const a = answers[q.kind]; return { sources: [], ...(typeof a === 'function' ? await a(q, asked.filter((x) => x.kind === q.kind).length) : { data: a }) }; } };
   db.exec("INSERT INTO person (id, name, interests, budget_max) VALUES (1, 'Testy McTest', 'axolotls, says Testy', 40); INSERT INTO occasion (id, person_id, kind) VALUES (1, 1, 'christmas')");
   const research = makeResearch(db, { ai, spend, checkLink, ...rest });
   return { db, asked, spend, research, run: async (o) => settled(db, research.start(1, 1, o)), ideas: () => db.prepare('SELECT * FROM idea ORDER BY rank').all() };

@@ -52,7 +52,8 @@ export async function start({ env = {}, fetchImpl = async () => { throw new Erro
   });
   return { ...parts, dataDir, origin, port, jar, go, row: (sql, ...a) => db.prepare(sql).get(...a), rows: (sql, ...a) => db.prepare(sql).all(...a), stop: () => { parts.app.close(); parts.app.closeAllConnections(); rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 }); } };
 }
+/** The run once the program is done with it: ended, or waiting in review. */
 export async function settled(db, id) {
-  for (let i = 0; i < 2000; i++) { const r = db.prepare('SELECT * FROM run WHERE id = ?').get(id); if (!['queued', 'running'].includes(r.status)) return r; await new Promise((x) => setTimeout(x, 5)); }
+  for (let i = 0; i < 2000; i++) { const r = db.prepare('SELECT * FROM run WHERE id = ?').get(id); if (!['queued', 'planning', 'queued_scout', 'running'].includes(r.status)) return r; await new Promise((x) => setTimeout(x, 5)); }
   throw new Error('the search never ended');
 }

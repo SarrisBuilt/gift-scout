@@ -71,14 +71,14 @@ const recentClues = (clues, r) => clues.slice(0, 25).map((c) => r(c.text, 300)).
 const settle = (o) => JSON.parse(JSON.stringify(o));
 
 /** clues, history and past come newest first. */
-export function outbound({ person, occasion, names, vibe = 'balanced', steer = '', history = [], past = [], clues = [], daysLeft = null, currency = 'USD', country = 'US' }) {
+export function outbound({ person, occasion, names, vibe = 'balanced', tier = 'any', steer = '', history = [], past = [], clues = [], daysLeft = null, currency = 'USD', country = 'US' }) {
   const r = makeR(names);
   const pick = (...status) => history.filter((h) => status.includes(h.status)).slice(0, 25).map((h) => ({ gift: r(h.title, 150), reason: r(h.reason, 200) || undefined }));
   return settle({
     ...profile(person, r), recent_clues: recentClues(clues, r),
     occasion: occasion.kind === 'other' ? r(occasion.label, 80) || 'A gift' : KINDS[occasion.kind], occasion_notes: r(occasion.notes, 500),
     days_until_needed: daysLeft, budget: { ...budgetOf(occasion, person), currency }, ships_to: country,
-    gift_vibe: vibe, request_for_this_search: r(steer, 500),
+    gift_vibe: vibe, gift_tier: tier, request_for_this_search: r(steer, 500),
     past_gifts: pastGifts(past, r), loved_ideas: pick('love'), rejected_ideas: pick('no'), already_bought: pick('bought', 'wrapped'),
     do_not_repeat: history.slice(0, 80).map((h) => r(h.title, 120)),
   });

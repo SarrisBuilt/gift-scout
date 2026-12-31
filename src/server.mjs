@@ -12,7 +12,7 @@ import { UserError, makeIdeas } from './ideas.mjs';
 import { makePages } from './pages.mjs';
 import { createSpend } from './pricing.mjs';
 import { KICKOFF, makeProfiler } from './profiler.mjs';
-import { VIBES, makeResearch } from './research.mjs';
+import { ACTIVE, TIERS, VIBES, makeResearch } from './research.mjs';
 import { checkLink as realCheck } from './shop.mjs';
 
 const file = (name, type) => ({ body: readFileSync(new URL(`../public/${name}`, import.meta.url)), type });
@@ -47,7 +47,7 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
   const person = (id) => need(one('SELECT * FROM person WHERE id = ?', id)), occ = (id) => need(one('SELECT * FROM occasion WHERE id = ?', id));
   const active = (id) => { const o = occ(id), p = person(o.person_id); if (o.archived || p.archived) throw new UserError('That occasion was removed. Put it back first.'); return { o, p }; };
   const flash = (q) => (Object.hasOwn(FLASH, q.get('m') ?? '') ? FLASH[q.get('m')] : '');
-  const vibeOf = (f) => (Object.hasOwn(VIBES, f.get('vibe') ?? '') ? f.get('vibe') : 'balanced');
+  const vibeOf = (f) => (Object.hasOwn(VIBES, f.get('vibe') ?? '') ? f.get('vibe') : 'balanced'), tierOf = (f) => (Object.hasOwn(TIERS, f.get('tier') ?? '') ? f.get('tier') : 'any');
   const optionalId = (f, k) => { const v = t(f, k, 20); if (v && !/^\d{1,15}$/.test(v)) throw new UserError('Pick one from the list.'); return v ? Number(v) : null; };
 
   function personFields(f) {
@@ -73,7 +73,8 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
     return { p, thread: profiler.thread(id), opener: profiler.opener(p), done: q?.get('done') === '1', next: first ? `/search/${first.o.id}` : `/person/${id}`, ...extra };
   }
   const feedUrl = (req) => `${config.appUrl || `${isHttps(req, config) ? 'https' : 'http'}://${req.headers.host}`}/calendar.ics?token=${secretSetting(db, 'ics_token')}`;
-  const IDEA = 'SELECT i.*, p.name person_name, o.kind, o.label FROM idea i JOIN person p ON p.id = i.person_id LEFT JOIN occasion o ON o.id = i.occasion_id';
+  const IDEA = 'SELECT i.*, p.name person_name, o.kind, o.label, o.archived occasion_archived FROM idea i JOIN person p ON p.id = i.person_id LEFT JOIN occasion o ON o.id = i.occasion_id';
+  const runView = (id, extra) => { const r = need(one('SELECT * FROM run WHERE id = ?', id)); return { run: r, p: person(r.person_id), o: occ(r.occasion_id), ideas: all('SELECT i.*, o.archived occasion_archived FROM idea i LEFT JOIN occasion o ON o.id = i.occasion_id WHERE i.run_id = ? ORDER BY i.rank', id), ...extra }; };
   /** Back to the page the button was on. */
   function back(req, m, id, fallback) {
     let to = fallback, show = '';
@@ -83,7 +84,7 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
 
   const routes = [
     ['GET', /^\/$/, (_, __, q) => P.home({ people: all('SELECT * FROM person WHERE archived = 0 ORDER BY name COLLATE NOCASE'), archived: all('SELECT id, name FROM person WHERE archived = 1'), upcoming: ideas.upcoming(),
-      clueCounts: new Map(all('SELECT person_id p, count(*) n FROM clue WHERE archived = 0 GROUP BY 1').map((r) => [r.p, r.n])), runs: all("SELECT id, occasion_id FROM run WHERE status IN ('queued','running')"), flash: flash(q) })],
+      clueCounts: new Map(all('SELECT person_id p, count(*) n FROM clue WHERE archived = 0 GROUP BY 1').map((r) => [r.p, r.n])), runs: all(`SELECT id, occasion_id, status FROM run WHERE status IN ${ACTIVE}`), flash: flash(q) })],
     ['GET', /^\/saved$/, (_, __, q) => P.saved({ ideas: all(`${IDEA} WHERE i.status IN ('love','bought','wrapped') AND p.archived = 0 ORDER BY i.id DESC`), show: q.get('show') ?? '', flash: flash(q) })],
     ['GET', /^\/settings$/, (_, __, q, req) => P.settings({ used: spend.used(), feedUrl: feedUrl(req), signOut: auth.required, flash: flash(q) })],
     ['POST', /^\/settings\/ai-mode$/, (_, f) => {
@@ -123,10 +124,10 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
     }],
     ['GET', /^\/person\/(\d+)$/, ([id], _, q) => P.person({ p: person(id), upcoming: ideas.upcoming(id), goneOccasions: all('SELECT * FROM occasion WHERE person_id = ? AND archived = 1', id),
       clues: all('SELECT * FROM clue WHERE person_id = ? AND archived = 0 ORDER BY id DESC', id), goneClues: all('SELECT * FROM clue WHERE person_id = ? AND archived = 1 ORDER BY id DESC', id),
-      ideas: all(`SELECT i.*, o.kind, o.label FROM idea i LEFT JOIN occasion o ON o.id = i.occasion_id WHERE i.person_id = ? AND i.status IN ('love','bought','wrapped','no') ORDER BY i.id DESC`, id),
+      ideas: all(`SELECT i.*, o.kind, o.label, o.archived occasion_archived FROM idea i LEFT JOIN occasion o ON o.id = i.occasion_id WHERE i.person_id = ? AND i.status IN ('love','bought','wrapped','no') ORDER BY i.id DESC`, id),
       past: all('SELECT g.*, i.currency FROM past_gift g LEFT JOIN idea i ON i.id = g.idea_id WHERE g.person_id = ? AND g.archived = 0 ORDER BY g.id DESC', id), gonePast: all('SELECT * FROM past_gift WHERE person_id = ? AND archived = 1', id),
       runs: all('SELECT r.*, o.kind, o.label, (SELECT count(*) FROM idea i WHERE i.run_id = r.id) n FROM run r JOIN occasion o ON o.id = r.occasion_id WHERE r.person_id = ? ORDER BY r.id DESC LIMIT 20', id),
-      open: all("SELECT id, occasion_id FROM run WHERE person_id = ? AND status IN ('queued','running')", id), flash: flash(q) })],
+      open: all(`SELECT id, occasion_id, status FROM run WHERE person_id = ? AND status IN ${ACTIVE}`, id), flash: flash(q) })],
     ['GET', /^\/person\/(\d+)\/edit$/, ([id]) => P.personForm(person(id))],
     ['POST', /^\/person\/(\d+)\/edit$/, ([id], f) => { const old = person(id);
       let v; try { v = personFields(f); } catch (e) { return { status: 400, body: P.personForm({ ...Object.fromEntries(f), id }, e.message) }; }
@@ -162,10 +163,23 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
     ['POST', /^\/person\/(\d+)\/past$/, ([id], f) => { person(id); if (!t(f, 'title')) throw new UserError('Name the gift.'); insert('past_gift', { person_id: id, title: t(f, 'title', 200), occasion: t(f, 'occasion', 80), year: t(f, 'year', 20), verdict: t(f, 'verdict', 200) }); return { to: `/person/${id}?m=added#past` }; }],
     ['POST', /^\/past\/(\d+)\/(archive|restore)$/, ([id, w]) => { const g = need(one('SELECT * FROM past_gift WHERE id = ?', id)); run('UPDATE past_gift SET archived = ? WHERE id = ?', Number(w === 'archive'), id); return { to: `/person/${g.person_id}?m=${w === 'archive' ? 'removed' : 'restored'}#past` }; }],
 
-    ['GET', /^\/search\/(\d+)$/, ([id], _, q) => { const { o, p } = active(id), vibe = vibeOf(q), steer = t(q, 'steer', 400); return P.search({ p, o, vibe, steer, exact: q.has('exact'), when: nextDate(o, p.birthday), payload: research.preview(p.id, o.id, { vibe, steer }) }); }],
-    ['POST', /^\/search\/(\d+)$/, ([id], f) => { const { o, p } = active(id); if (!ai.ready) return { status: 503, body: P.setup('Find gifts') }; return { to: `/run/${research.start(p.id, o.id, { vibe: vibeOf(f), steer: t(f, 'steer', 400) })}` }; }],
-    ['GET', /^\/run\/(\d+)$/, ([id], _, q) => { const r = need(one('SELECT * FROM run WHERE id = ?', id)); return P.run({ run: r, p: person(r.person_id), o: occ(r.occasion_id), ideas: all('SELECT * FROM idea WHERE run_id = ? ORDER BY rank', id), flash: flash(q) }); }],
+    ['GET', /^\/search\/(\d+)$/, ([id], _, q) => {
+      const { o, p } = active(id), like = q.get('like') ?? '', { models, planModel, scoutModel } = ai.status, model = (k, now) => (models.includes(q.get(k)) ? q.get(k) : now);
+      const choice = { vibe: vibeOf(q), tier: tierOf(q), steer: t(q, 'steer', 400) || (/^\d{1,15}$/.test(like) ? research.likeSteer(p.id, Number(like)) : '') };
+      return P.search({ p, o, ...choice, planModel: model('plan_model', planModel), scoutModel: model('scout_model', scoutModel), exact: q.has('exact'), when: nextDate(o, p.birthday), payload: research.preview(p.id, o.id, choice) });
+    }],
+    ['POST', /^\/search\/(\d+)$/, ([id], f) => { const { o, p } = active(id); if (!ai.ready) return { status: 503, body: P.setup('Find gifts') }; return { to: `/run/${research.start(p.id, o.id, { vibe: vibeOf(f), tier: tierOf(f), steer: t(f, 'steer', 400), pauseAfterPlan: f.get('action') === 'plan', planModel: f.get('plan_model'), scoutModel: f.get('scout_model') })}` }; }],
+    ['GET', /^\/run\/(\d+)$/, ([id], _, q) => P.run(runView(id, { flash: flash(q) }))],
     ['GET', /^\/api\/run\/(\d+)$/, ([id]) => ({ json: P.runStatus(need(one('SELECT * FROM run WHERE id = ?', id)), one('SELECT count(*) n FROM idea WHERE run_id = ?', id).n) })],
+    ['POST', /^\/run\/(\d+)\/scout$/, ([id], f) => {
+      // Not cut here: resume() filters each field first and cuts it afterwards.
+      const draft = [0, 1, 2, 3].map((n) => ({ use: f.has(`use_${n}`), name: t(f, `name_${n}`, Infinity), look_for: t(f, `look_for_${n}`, Infinity), where: t(f, `where_${n}`, Infinity) }));
+      try { research.resume(id, draft.filter((a) => a.use && (a.name || a.look_for || a.where)).map(({ use, ...a }) => a)); } catch (e) {
+        if (!(e instanceof UserError) || e.status !== 400) throw e;
+        return { status: 400, body: P.run(runView(id, { draft, err: e.message })) };
+      }
+      return { to: `/run/${id}` };
+    }],
     ['POST', /^\/run\/(\d+)\/stop$/, ([id]) => { research.stop(id); return { to: `/run/${id}` }; }],
 
     ['POST', /^\/idea\/(\d+)$/, ([id], f, _, req) => { const to = t(f, 'to', 10), i = to === 'undo' ? ideas.undo(id) : ideas.move(id, to, { reason: t(f, 'reason', 200), paid: t(f, 'paid', 20), storage: t(f, 'storage', 200) }); return back(req, to === 'undo' ? 'undone' : 'saved', id, i.run_id ? `/run/${i.run_id}` : `/person/${i.person_id}`); }],

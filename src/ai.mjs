@@ -273,6 +273,12 @@ export function createAi({ config, spend, dataDir, env = process.env, savedMode 
     /** Every way that is set up, by mode. With two of them, Settings offers the choice. */
     get modes() { return Object.fromEntries(setUp.map((m) => [m, describe(m)])); },
     get ready() { return current().state === 'ready'; },
+    /** The route a search was started with, { mode, provider, planModel, scoutModel }, ready for ask(). When any part of it is gone from .env this throws: another way would spend something that was not chosen. */
+    resolveRoute(saved) {
+      const { mode, provider, planModel, scoutModel } = saved ?? {}, now = setUp.includes(mode) ? describe(mode) : null;
+      if (now?.state !== 'ready' || now.provider !== provider || ![planModel, scoutModel].every((m) => now.models.includes(m))) throw new AiError('The AI provider or model this search started with is no longer configured. Start a new search.', 'not_configured');
+      return Object.freeze({ ...now, planModel, scoutModel });
+    },
     /** kind: plan | scout | pick | profile. Resolves to { data, sources }; every failure is an Error with a message fit to show. route: ai.status as it was when a search began, so that all its questions go the same way. */
     async ask({ kind, name, system, user, schema, web = false, maxTokens, timeoutMs, signal, runId = null, route = current() }) {
       if (route.state !== 'ready') throw new AiError(route.error || NOT_CONFIGURED, 'not_configured');
