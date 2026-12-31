@@ -5,7 +5,7 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import zlib from 'node:zlib';
 
-const MAX_BYTES = 4_000_000, TOTAL_MS = 30_000, MAX_REDIRECTS = 5;
+const MAX_BYTES = 4_000_000, TOTAL_MS = 30_000, MAX_REDIRECTS = 5, MAX_HEADERS = 65_536; // large shops send more than the 16 KB Node allows by default
 const blocked = new net.BlockList();
 for (const [a, p] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24],
   ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]]) blocked.addSubnet(a, p, 'ipv4');
@@ -44,7 +44,7 @@ async function resolvePublic(host, lookup) {
 function getOnce(url, addr, signal) {
   return new Promise((resolve, reject) => {
     const req = https.get(url, {
-      signal, agent: false, // a fresh connection per request, so the checked address below is always the one used
+      signal, maxHeaderSize: MAX_HEADERS, agent: false, // a fresh connection per request, so the checked address below is always the one used
       lookup: (_h, o, cb) => (o.all ? cb(null, [addr]) : cb(null, addr.address, addr.family)),
       headers: { 'user-agent': 'Mozilla/5.0 (compatible; GiftScout/1.0; +https://github.com/SarrisBuilt/gift-scout)', accept: 'text/html,application/xhtml+xml', 'accept-language': 'en;q=0.9,*;q=0.5', 'accept-encoding': 'gzip, br' },
     }, (res) => {
@@ -196,6 +196,16 @@ export function readProduct(htmlText, wanted = '', { currency = 'USD', country =
   out.image ||= out.ogImage;
   return out;
 }
+// A page that is gone but answers 200 says so in its title or its first heading. Body text is never looked at.
+const GONE_SURE = /(?:page|product|item) (?:(?:was |is )?not|cannot be|can['\u2019]t be|could not be|couldn['\u2019]t be) found|we (?:could not|couldn['\u2019]t|cannot|can['\u2019]t) find (?:that|this|the) page|\b404 (?:error|not found)|\berror 404\b/i;
+const GONE_SOFT = /no longer available/i;
+function saysGone(htmlText, p, ogTitle) {
+  const at = htmlText.search(/<h1[\s>]/i), start = at < 0 ? '' : htmlText.slice(at, at + 6000); // only the first one, and only its start, so a huge page stays quick
+  const h1 = unent((/^<h1[^>]*>([\s\S]*?)<\/h1\s*>/i.exec(start)?.[1] ?? '').replace(/<[^>]*>/g, ' '));
+  const heads = [p.pageTitle, ogTitle, h1].map((s) => s.replace(/\s+/g, ' '));
+  // Explicit page-not-found headings always win, even over an overlapping "you may also like" block. Variant wording or bare 404 still yields to a live price.
+  return heads.some((s) => GONE_SURE.test(s) || (GONE_SOFT.test(s) && (p.price == null || !p.matched)) || (/\b404\b/.test(s) && p.price == null));
+}
 const homeish = (p) => /^\/?([a-z]{2}(-[a-z]{2})?\/?)?$/i.test(p);
 
 /**
@@ -221,7 +231,7 @@ async function check(raw, title, signal, where, io) {
       const end = new URL(url);
       if (homeish(end.pathname) && !homeish(first.pathname)) return { state: 'gone', why: 'product page is gone' };
       const { ogImage, ogTitle, ...p } = readProduct(res.body, title, where);
-      if (/\b404\b|page not found|no longer available/i.test(p.pageTitle)) return { state: 'gone', why: 'product page is gone' };
+      if (saysGone(res.body, p, ogTitle)) return { state: 'gone', why: 'product page is gone' };
       const abs = (s) => { try { const u = s && cleanUrl(new URL(s, url).href); return u && u !== url ? u : ''; } catch { return ''; } };
       p.image = abs(p.image) || abs(ogImage);
       if (p.price == null && !p.title) return { state: 'unread', url, noProduct: true, title: ogTitle || p.pageTitle, image: p.image, why: 'no price on the page we could read' };

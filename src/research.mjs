@@ -61,7 +61,9 @@ Each angle: a short name, look_for (the concrete kind of object), where (types o
 Search queries built from your angles go to a public search engine, so include nothing that could identify the person.
 ${RULES}`;
 const scoutSys = ({ vibe, guide, web, currency, countryName }) => `You are a gift scout. ${web ? 'Search the web for' : 'Suggest'} real products that fit ONE angle, and return up to 5 finds, best first. Fewer good ones beat five weak ones; return none if nothing fits.
-${web ? `Open each product's own page before returning it. The url must be the shop's own page of one specific product, never a search page, a search engine redirect, a category, an article or a gift guide. Use gift guides and forums only to discover products, then find the maker's or shop's page.`
+${web ? `Open each product's own page before returning it. The url must lead to the shop's own page of one specific product.
+Copy the exact product URL verbatim from your search results. Never guess, construct, or shorten a product URL from memory. If a search result only gives a redirect link to that product page, copy that exact redirect link verbatim so the app can follow it to the shop. Never return a search results page, category page, article, or gift guide. If the search results do not include a link to a specific product page, skip that item.
+Use gift guides and forums only to discover products, then find the maker's or shop's page.`
     : 'You cannot browse the web here. Name products you are sure exist. Give a url only when you are certain of the exact product page, otherwise an empty string. price is then your rough estimate or null.'}
 ${VIBES[vibe].scout}${guide}
 Prefer shops based in ${countryName} that price in ${currency}, with a clear page for each product and the price visible on it. The price is read from that page afterwards, so a page that hides it is worth less.
@@ -70,14 +72,16 @@ The shop must ship to ${countryName}. arrives_in_time is yes or no only when the
 why: one or two sentences tied to facts in the recipient block. unusual: one sentence on what sets it apart.
 Search queries must contain nothing that could identify the recipient: only interests, object types, materials, shops and general age group.
 ${RULES}`;
-const pickSys = (vibe, guide) => `You choose gifts for one person from a fixed list. Return the best of them in order, at most 10, using only ids from the list. ${vibe === 'wildcard'
+const pickSys = (vibe, guide, web) => `You choose gifts for one person from a fixed list. Return the best of them in order, at most 10, using only ids from the list. ${vibe === 'wildcard'
   ? 'Put first the ones that fit this person best AND are least expected.' : 'Put first the ones this person would really use, enjoy or treasure.'} Keep variety: no two near copies, and not all from one interest. Drop anything weak, unsafe for the age, or against the avoid list or allergies.${guide}
 Drop near misses: when the recipient block states a color, material or style preference and an item clearly fails it (for example, it only comes in another color), leave it out as long as better fits are in the list. If you keep one, name the gap plainly in watch_out.
 When two smaller finds in the list naturally belong together as one gift (for example, a special edition book and a cozy throw), say so briefly in why or unusual of both, calling the other one by its name. Only do this when their prices together stay inside the budget.
-price in the list is what the page or the scout gave, or null when it is not known.
+price in the list is what the page or the scout gave, or null when it is not known.${web ? `
+page_opened says whether the shop's page could be opened and read. Always prefer items with page_opened true and price_confirmed true over items with page_opened false, whose link may be dead. Say so in watch_out when you keep one of those.` : ''}
 why: one or two sentences to the buyer, tied to facts in the recipient block. unusual: one short sentence on what sets it apart. watch_out: one short sentence on a real concern visible in the data (size to confirm, skill level, shipping unknown), else an empty string.
 Call the recipient "they". Do not mention angles, scouts, ids, scores or how the list was made. Do not state prices or stock.
 ${RULES}`;
+const UNVERIFIED = 'Link could not be verified automatically; check that the page is still live.', ENOUGH_LIVE = 3; // with this many pages opened, the others are not needed
 const TOKENS = { plan: 6000, scout: 12_000, pick: 6000 };
 
 /** One line, no em dashes, cut to size. */
@@ -150,10 +154,10 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
     return outbound({ ...c, names: allNames(), vibe, tier, steer, clues, currency, country, daysLeft: c.when ? daysBetween(today(), c.when) : null });
   }
 
-  /** A model that lists a dead or missing link often still cites the right page. Only a page that matches the title is taken. */
+  /** A model that lists a dead, unreadable or missing link often still cites the right page. Only a page that matches the title is taken. */
   async function fromSources(f, sources, signal) {
     const host = URL.canParse(f.url) && !isSearchHost(f.url) ? new URL(f.url).hostname.replace(/^www\./, '') : null;
-    for (const s of sources.filter((s) => overlap(f.title, s.title) >= 0.5 || (host && s.title.toLowerCase().includes(host))).slice(0, 2)) {
+    for (const s of sources.filter((s) => cleanUrl(s.url) !== f.url && (overlap(f.title, s.title) >= 0.5 || (host && s.title.toLowerCase().includes(host)))).slice(0, 2)) {
       const link = await checkLink(s.url, { title: f.title, signal, currency, country });
       if (link.state === 'ok' && link.matched && link.title) return link;
     }
@@ -199,46 +203,61 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
     })).flat();
     if (errs.length === angles.length) throw errs[0];
 
-    const seen = new Set(history.filter((h) => h.url).map((h) => urlKey(h.url))), titles = [...history, ...past].map((x) => x.title);
+    const known = new Set(history.filter((h) => h.url).map((h) => urlKey(h.url))), seen = new Set(known), oldTitles = [...history, ...past].map((x) => x.title), noUrlTitles = [];
     const fresh = [];
     for (const f of found) {
       // A title is kept as the shop wrote it. One that has to be cut is filtered first, because later searches send it again.
       const url = cleanUrl(f.url), whole = clean(f.title, Infinity), title = whole.length > 160 ? safe(whole, 160) : whole;
-      if (!title || (url && seen.has(urlKey(url))) || titles.some((t) => sameGift(t, title))) continue;
+      if (!title || (url && seen.has(urlKey(url))) || oldTitles.some((t) => sameGift(t, title))) continue;
       if (!url && web && !f.sources.length) continue;
-      if (url) seen.add(urlKey(url));
-      titles.push(title); fresh.push({ ...f, url: url ?? '', title });
+      if (!url && noUrlTitles.some((t) => sameGift(t, title))) continue;
+      if (url) seen.add(urlKey(url)); else noUrlTitles.push(title);
+      fresh.push({ ...f, url: url ?? '', title });
     }
     log(runId, `Checking ${fresh.length} shop pages`);
-    const maxCents = max ? max * 100 : null, minCents = min ? min * 100 : null, dropped = {}, final = new Set();
-    const checked = (await pool(fresh, 4, async (f) => {
+    const maxCents = max ? max * 100 : null, minCents = min ? min * 100 : null, dropped = {}, final = new Set(), keptTitles = [];
+    const drop = (why) => { dropped[why] = (dropped[why] ?? 0) + 1; return false; };
+    const judged = (await pool(fresh, 4, async (f) => {
       if (signal.aborted) throw new Error('stopped');
       let link = f.url ? await checkLink(f.url, { title: f.title, signal, currency, country }) : { state: 'gone', why: 'no shop link' };
-      if (link.state === 'gone' && f.sources.length) link = await fromSources(f, f.sources, signal) ?? link;
+      if (link.state !== 'ok' && f.sources.length) link = await fromSources(f, f.sources, signal) ?? link;
       // A model that cannot browse is only brainstorming: a bad link costs the link, not the idea.
       if (link.state === 'gone' && !web) link = { state: 'unread', url: '', why: f.url ? 'the suggested link did not work, so search for it by name' : 'this model cannot browse, so search for it by name' };
       const j = judge(f, link, maxCents, minCents, currency), url = link.url ?? f.url;
       if (signal.aborted) throw new Error('stopped');
-      if (url && !j.drop) { const k = urlKey(url); if (final.has(k)) j.drop = 'the same page twice'; final.add(k); }
-      if (j.drop) { dropped[j.drop] = (dropped[j.drop] ?? 0) + 1; return null; }
-      return { ...f, ...j, url };
+      if (j.drop) { drop(j.drop); return null; }
+      return { ...f, ...j, url, link_ok: link.state === 'ok' };
     })).filter(Boolean);
+    // After a web search, pages that opened come first. The others may be dead links behind a refusal, so they only fill up a list that is short.
+    if (web) judged.sort((a, b) => b.link_ok - a.link_ok);
+    const unique = judged.filter(({ url, title }) => {
+      const k = url && urlKey(url);
+      if (k && known.has(k)) return drop('already suggested before'); // only seen once a redirect was followed
+      if (k && final.has(k)) return drop('the same page twice');
+      if (keptTitles.some((t) => sameGift(t, title))) return drop('the same gift twice');
+      if (k) final.add(k);
+      keptTitles.push(title);
+      return true;
+    });
+    const enough = web && unique.filter((f) => f.link_ok).length >= ENOUGH_LIVE, checked = unique.filter((f) => !enough || f.link_ok || drop('link could not be verified'));
     for (const [why, n] of Object.entries(dropped)) log(runId, `Dropped ${n}: ${why}`);
     if (!checked.length) { log(runId, 'Nothing good survived the checks. Try a different hint or a wider budget.'); return []; }
 
     log(runId, `Choosing the best of ${checked.length}`);
     let picks;
     try {
-      const menu = checked.map((f, id) => ({ id, title: safe(f.title, 160), shop: safe(f.shop, 80), price: f.price ? f.price / 100 : null, scout_why: safe(f.why), scout_unusual: safe(f.unusual), price_confirmed: !!f.confirmed, arrives_in_time: f.arrival }));
-      const r = await ai.ask({ kind: 'pick', name: 'gift_picks', system: pickSys(vibe, guide), user: `${block}\n<list>\n${JSON.stringify(menu)}\n</list>`, schema: PICKS, maxTokens: TOKENS.pick, timeoutMs: 3 * 60_000, signal, runId, route });
+      const menu = checked.map((f, id) => ({ id, title: safe(f.title, 160), shop: safe(f.shop, 80), price: f.price ? f.price / 100 : null, scout_why: safe(f.why), scout_unusual: safe(f.unusual), price_confirmed: !!f.confirmed, ...(web && { page_opened: f.link_ok }), arrives_in_time: f.arrival }));
+      const r = await ai.ask({ kind: 'pick', name: 'gift_picks', system: pickSys(vibe, guide, web), user: `${block}\n<list>\n${JSON.stringify(menu)}\n</list>`, schema: PICKS, maxTokens: TOKENS.pick, timeoutMs: 3 * 60_000, signal, runId, route });
       const used = new Set();
-      picks = r.data.picks.filter((p) => checked[p.id] && !used.has(p.id) && used.add(p.id)).slice(0, 10);
+      picks = r.data.picks.filter((p) => checked[p.id] && !used.has(p.id) && used.add(p.id));
+      if (web) picks.sort((a, b) => checked[b.id].link_ok - checked[a.id].link_ok); // asked for above, made sure of here
+      picks = picks.slice(0, 10);
     } catch (e) {
       if (signal.aborted) throw e;
       log(runId, `The final ranking failed, so these are in search order: ${safe(e.message, 200)}`);
       picks = checked.slice(0, 10).map((f, id) => ({ id, why: f.why, unusual: f.unusual, watch_out: '' }));
     }
-    return picks.map((p) => ({ ...checked[p.id], why: clean(p.why), unusual: clean(p.unusual, 250), watch_out: clean(p.watch_out, 250) }));
+    return picks.map((p) => ({ ...checked[p.id], why: clean(p.why), unusual: clean(p.unusual, 250), watch_out: clean(p.watch_out, 250) || (web && !checked[p.id].link_ok ? UNVERIFIED : '') }));
   }
 
   function save(run, ideas) {

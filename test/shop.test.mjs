@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import http from 'node:http';
+import https from 'node:https';
 import { cents, checkLink, cleanUrl, isSearchHost, publicAddress, readProduct } from '../src/shop.mjs';
 import { judge, readLink, sameGift, urlKey } from '../src/research.mjs';
 
@@ -46,6 +49,26 @@ test('gone, refused and empty pages', async () => {
   assert.equal((await at('<title>Page not found</title>')).state, 'gone');
   const article = await at('<title>Ten nice lamps</title><meta property="og:title" content="Ten lamps">');
   assert.deepEqual([article.state, article.noProduct, article.title], ['unread', true, 'Ten lamps']);
+});
+test('a shop with very large headers still gives its real answer', async (t) => {
+  const server = http.createServer((q, r) => { r.writeHead(q.url === '/p/live' ? 200 : 404, { 'content-security-policy': 'x'.repeat(40_000) }); r.end(ld(product('Lamp', 30))); }).listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); }); let sent;
+  // The real request with its real options, only led to a plain server on this machine.
+  t.mock.method(https, 'get', (url, o, cb) => { sent = o; return http.get({ ...o, host: '127.0.0.1', port: server.address().port, path: new URL(url).pathname }, cb); });
+  const io = { lookup: web({}).io.lookup };
+  assert.deepEqual(await checkLink('https://a.com/p/dead', { io }), { state: 'gone', why: 'page not found' }); assert.ok(sent.maxHeaderSize >= 65_536);
+  const live = await checkLink('https://a.com/p/live', { io }); assert.deepEqual([live.state, live.price], ['ok', 3000]);
+});
+test('a page that says it is gone, in its title or first heading, is gone even with status 200', async () => {
+  const at = (body, title) => checkLink('https://a.com/p/1', { ...web({ 'https://a.com/p/1': body }), title });
+  for (const body of ['<title>Shop</title><h1>Product not found</h1>', '<title>Shop</title><h1 class="t"><span>We couldn&#8217;t find\n that page</span></h1>', '<title>Shop</title><meta property="og:title" content="Item cannot be found">', '<title>404</title>', '<title>Shop</title><h1>This item is no longer available</h1>'])
+    assert.deepEqual(await at(body), { state: 'gone', why: 'product page is gone' }, body);
+  // something else for sale on a dead page does not bring it back
+  assert.equal((await at(`<h1>Page not found</h1>${ld(product('Sticker pack', 5))}`, 'Brass field microscope')).state, 'gone');
+  for (const [body, title] of [[`<h1>Model 404 lamp</h1>${ld(product('Model 404 lamp', 30))}`], [`<h1>Model 404 lamp</h1>${ld(product('Model 404 lamp', 30))}`, 'Brass field microscope'], [`<h1>Lamp</h1><h1>Product not found</h1><p>404, page not found</p>${ld(product('Lamp', 30))}`], [`<h1>Old color no longer available</h1>${ld(product('Lamp', 30))}`]]) {
+    const p = await at(body, title); assert.deepEqual([p.state, p.price], ['ok', 3000], body);
+  }
+  assert.equal((await at('<title>Lamp</title><h1>Lamp</h1><p>Error 404, page not found</p>')).state, 'unread'); // body text and later headings do not count
 });
 
 test('prices in every spelling', () => {
@@ -150,4 +173,14 @@ test('budget and stock rules', () => {
   assert.match(readLink({ ...ok, currency: 'CAD' }).price_note, /CA\$30\.00, not a price in USD/);
   assert.ok(sameGift('Hand-Carved Axolotl Night Light', 'Axolotl night light, hand carved') && !sameGift('Axolotl plush', 'Telescope'));
   assert.equal(urlKey('https://www.a.com/P/1/'), urlKey('https://a.com/p/1'));
+});
+
+test('explicit page-not-found title or h1 beats an overlapping recommendation price', async () => {
+  const rec = ld(product('Brass lamp', 30));
+  const pages = {
+    'https://a.com/dead': `<title>Page not found</title><h1>Page not found</h1>${rec}`,
+    'https://a.com/model404': `<title>Model 404 Brass desk lamp</title><h1>Model 404 Brass desk lamp</h1>${ld(product('Model 404 Brass desk lamp', 30))}`,
+  };
+  assert.equal((await checkLink('https://a.com/dead', { title: 'Brass desk lamp', ...web(pages) })).state, 'gone');
+  assert.equal((await checkLink('https://a.com/model404', { title: 'Model 404 Brass desk lamp', ...web(pages) })).state, 'ok');
 });
