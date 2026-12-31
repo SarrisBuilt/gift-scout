@@ -10,7 +10,7 @@ import { createDetector } from '../src/cli-providers.mjs';
 import { openDb } from '../src/db.mjs';
 import { createSpend } from '../src/pricing.mjs';
 import { PICKS as SCHEMA } from '../src/validate.mjs';
-import { codexSignIn, jobDirs, stub, usage } from './cli-stubs.mjs';
+import { LINKS, SLOW, SYSTEM, WINDOWS, codexSignIn, jobDirs, stub, usage } from './cli-stubs.mjs';
 import { fakeFetch, gemini, reply, settled, start, tempDir, until } from './helpers.mjs';
 
 const CLIS = ['agy', 'claude', 'codex'], G = { GEMINI_API_KEY: 'g-key-123' }, LOW_MAX = ['low', 'medium', 'high', 'xhigh', 'max'], TO_MAX = ['default', ...LOW_MAX];
@@ -36,7 +36,7 @@ const switchOf = (page, provider) => page.split(`name="provider" value="${provid
 /** createAi on its own, on stand-ins, with what Settings would have saved. */
 function alone(t, env, saved = {}, f = web()) {
   const home = tempDir(t), dataDir = tempDir(t), db = openDb(':memory:'), logged = []; codexSignIn(home);
-  const ai = createAi({ config: readAiConfig(env), spend: createSpend(db, { budgetUsd: 100 }), dataDir, env: { PATH: process.env.PATH, HOME: home, CODEX_HOME: home }, fetchImpl: f, log: (l) => logged.push(l),
+  const ai = createAi({ config: readAiConfig(env), spend: createSpend(db, { budgetUsd: 100 }), dataDir, env: { ...SYSTEM, HOME: home, CODEX_HOME: home }, fetchImpl: f, log: (l) => logged.push(l),
     savedRoute: () => saved.route ?? null, savedMode: () => saved.mode ?? null, savedModel: (kind, mode, p) => saved[`${kind}_model:${mode}:${p}`] ?? null, savedEffort: (kind, key) => saved[`${kind}_effort:${key}`] ?? null, savedSub: (p) => saved[p] ?? null });
   return { ai, saved, home, dataDir, logged, f, ask: (o = {}) => ai.ask({ kind: 'plan', name: 'x', system: 'SYS', user: 'U', schema: SCHEMA, maxTokens: 1000, timeoutMs: 5000, ...o }) };
 }
@@ -197,7 +197,7 @@ test('models: what codex has cached counts when the file can be trusted, a store
   const level = (e) => ({ effort: e, description: 'd' }), cache = { models: [{ slug: 'gpt-7-new', display_name: 'GPT 7 New', visibility: 'list', default_reasoning_level: 'high', supported_reasoning_levels: ['low', 'high', 'nonsense', null].map((e) => (e ? level(e) : null)) }, { slug: 'gpt-hidden', visibility: 'hide' }, { slug: '-c', visibility: 'list' }, { slug: 7, visibility: 'list' }, null] };
   const look = async (change, env = {}) => { const p = programs(t), a = alone(t, { AI_PROVIDER: 'codex', ...p.env, ...env }), file = join(a.home, 'models_cache.json'); writeFileSync(file, JSON.stringify(cache), { mode: 0o600 }); change?.(file); await a.ai.probeSubscriptions({ only: ['codex'] }); assert.equal(a.ai.status.state, 'ready'); return a; };
   const good = await look(null, { CODEX_MODELS: 'mine' }); assert.deepEqual(good.ai.status.models.map((m) => ({ ...m, efforts: m.efforts.join() })), [{ id: 'gpt-7-new', label: 'GPT 7 New', efforts: 'default,low,high', defaultEffort: 'high', source: 'live' }, { id: 'mine', label: 'mine', efforts: 'default', defaultEffort: 'default', source: 'env' }]); assert.deepEqual([good.ai.status.planModel, good.ai.status.planEffort], ['gpt-7-new', 'high']);
-  for (const change of [(f) => writeFileSync(f, 'not json'), (f) => writeFileSync(f, '{"models":{}}'), (f) => writeFileSync(f, '{"models":[]}'), (f) => chmodSync(f, 0o644), (f) => { renameSync(f, `${f}.real`); symlinkSync(`${f}.real`, f); }]) assert.deepEqual((await look(change)).ai.status.models.map((m) => m.id), ['gpt-6-astra', 'gpt-5.6-luna']);
+  for (const change of [(f) => writeFileSync(f, 'not json'), (f) => writeFileSync(f, '{"models":{}}'), (f) => writeFileSync(f, '{"models":[]}'), ...(WINDOWS ? [] : [(f) => chmodSync(f, 0o644)]), ...(LINKS ? [(f) => { renameSync(f, `${f}.real`); symlinkSync(`${f}.real`, f); }] : [])]) assert.deepEqual((await look(change)).ai.status.models.map((m) => m.id), ['gpt-6-astra', 'gpt-5.6-luna']);
   // After a restart nobody has asked agy yet. A model from its list stays picked, and a search that waited goes on with it. A form cannot use that.
   const p = programs(t), saved = { 'plan_model:subscription:agy': 'Gemini Hydrogen (XHigh)' }, a = alone(t, { AI_PROVIDER: 'agy', ...p.env }, saved), stored = { mode: 'subscription', provider: 'agy', planModel: 'Gemini Neon (XHigh)', scoutModel: 'Gemini Carbon (Low)', endpoint: '' };
   assert.equal(a.ai.status.planModel, 'Gemini Hydrogen (XHigh)'); assert.equal(a.ai.resolveRoute(stored).planModel, 'Gemini Neon (XHigh)'); for (const planModel of ['Gemini Orchestrator (High)', '-x', 'a\u0007', '', undefined]) assert.throws(() => a.ai.resolveRoute({ ...stored, planModel })); assert.throws(() => a.ai.resolveRoute({ route: 'subscription:agy', planModel: 'Gemini Neon (XHigh)', scoutModel: 'Gemini Helium (High)' }));
@@ -323,7 +323,7 @@ test('what a CLI prints when it fails reaches no log, no page and no stored sear
   const claude = (o) => ({ lines: [{ type: 'result', is_error: true, result: WORDS, ...o }], stderr: WORDS, exit: 1 }), runs = { claude: [claude(), claude({ subtype: WORDS }), { lines: [{ type: 'assistant', message: { content: [{ type: 'tool_use', name: WORDS }] } }], stay: true }], codex: [{ lines: [{ type: 'turn.failed', error: { message: WORDS } }], stderr: WORDS, exit: 1 }, { lines: [{ type: 'item.started', item: { type: WORDS } }], stay: true }],
     agy: [{ exit: 3, stderr: WORDS }, { stopReason: WORDS, chunks: [['m', WORDS]] }, { stay: true, updates: [{ sessionUpdate: 'tool_call', toolCallId: 't', status: WORDS, name: WORDS, title: WORDS }] }, { models: [{ name: 'Gemini Helium (High)', modelId: WORDS }] }] };
   await Promise.all(CLIS.flatMap((who) => [...looks[who].map((play) => [play, true]), ...runs[who].map((play) => [play, false])].map(async ([play, look]) => {
-    const p = programs(t, { [who]: play }), a = alone(t, { AI_PROVIDER: who, ...p.env }), found = look ? await a.ai.probeSubscriptions({ only: [who] }) : [], e = await a.ask({ signal: AbortSignal.timeout(8000) }).then(() => null, (x) => x);
+    const p = programs(t, { [who]: play }), a = alone(t, { AI_PROVIDER: who, ...p.env }), found = look ? await a.ai.probeSubscriptions({ only: [who] }) : [], e = await a.ask({ signal: AbortSignal.timeout(8000 * SLOW) }).then(() => null, (x) => x);
     assert.ok(e, JSON.stringify([who, play])); if (look) assert.equal(found[0].connected, false); const said = [e.message, e.stack.split('\n')[0], JSON.stringify([found, a.ai.status, a.ai.subscriptions]), ...a.logged].join('\n'); assert.ok(!LEAK.test(said), said); if (!look) assert.match(a.logged.join(), /failed \(\w+\): [\w ,]+$/);
   })));
   // The same through the pages, and with an error of our own that names a folder.
@@ -336,10 +336,10 @@ test('what an API says is shown without tokens, email addresses and places on a 
   for (const [text, want] of [['open /home/example-user/.auth: denied', 'open [path]: denied'], ['error:/home/example-user/x', 'error:[path]'], ['cwd=/srv/app/data end', 'cwd=[path] end'], ['at "/home/example-user/My Files/x" now', 'at [path] now'], ['~/.auth gone', '[path] gone'], ['file:///home/example-user/x end', '[path] end'], ['C:\\Users\\Example User\\key.txt', '[path]'], ['in D:/work/key', 'in [path]'], ['\\\\server\\share\\x', '[path]'],
     ['mail user@example.com, please', 'mail [email], please'], [`bare ${JWT}.`, 'bare [hidden].'], [`token${JWT}`, 'token[hidden]'], ['ya29.a0Ab-c_d x', '[hidden] x'], ['access_token=abc123&x=1', 'access_token=[hidden]&x=1'], ['{"refresh_token":"a b"}', '{"refresh_token=[hidden]}'], ['{\\"id_token\\":\\"abc\\"}', '{\\"id_token=[hidden]\\"}'], ["id_token: 'abc'", 'id_token=[hidden]'], ['my_access_token = abc end', 'my_access_token=[hidden] end'], ['"accessToken":"abc"', '"access_token=[hidden]'],
     ['see https://example.com/docs/errors/limits#a', 'see https://example.com/docs/errors/limits#a'], ['http://127.0.0.1:9/v1/chat', 'http://127.0.0.1:9/v1/chat'], ['https://user:pw@example.com/a/b', 'https://[hidden]@example.com/a/b'], ['and/or models/gemini-x, 1/2', 'and/or models/gemini-x, 1/2'], ['wait 5m: quota', 'wait 5m: quota']]) assert.equal(await show(text), want);
-  const long = await show(`${'x '.repeat(1990)}${JWT}${'y'.repeat(5000)}`); assert.ok(!LEAK.test(long)); const begun = Date.now(); await show('a'.repeat(200_000)); await show(`${'/a'.repeat(100_000)}`); assert.ok(Date.now() - begun < 1000);
+  const long = await show(`${'x '.repeat(1990)}${JWT}${'y'.repeat(5000)}`); assert.ok(!LEAK.test(long)); const begun = Date.now(); await show('a'.repeat(200_000)); await show(`${'/a'.repeat(100_000)}`); assert.ok(Date.now() - begun < 1000 * SLOW);
 });
 
 test('no long dash, no home folder and no email address of anybody in what we publish', () => {
-  const root = fileURLToPath(new URL('..', import.meta.url)), files = ['README.md', '.env.example', 'package.json', 'Dockerfile', 'docker-compose.yml', ...['src', 'public', 'bin', 'test'].flatMap((d) => readdirSync(join(root, d), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(d, e.name)))];
+  const root = fileURLToPath(new URL('..', import.meta.url)), files = ['README.md', '.env.example', '.gitattributes', '.github/workflows/ci.yml', 'package.json', 'Dockerfile', 'docker-compose.yml', ...['src', 'public', 'bin', 'test'].flatMap((d) => readdirSync(join(root, d), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(d, e.name)))];
   assert.ok(files.length > 30); for (const f of files) { const text = readFileSync(join(root, f), 'utf8'); assert.ok(!text.includes('\u2014'), f); assert.ok(!/\/(?:home|Users|mnt)\/(?!example-user\b)\w/.test(text), f); for (const [mail] of text.matchAll(/[\w.+-]+@[\w-]+\.(?:com|net|org|io)\b/g)) assert.match(mail, /@(?:example|test|x|a)\.com$/, `${f}: ${mail}`); }
 });

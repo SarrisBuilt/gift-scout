@@ -1,16 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as D from '../src/dates.mjs';
 import { createAuth } from '../src/auth.mjs';
 import { ANGLES, FINDS, PICKS, PROFILE_TURN, providerSchema, validate } from '../src/validate.mjs';
 import { calendar, fold } from '../src/calendar.mjs';
 import { openDb, snapshot } from '../src/db.mjs';
-import { ConfigError, loadDotEnv, parseDotEnv, readConfig } from '../src/config.mjs';
+import { ConfigError, dataDirOf, loadDotEnv, parseDotEnv, readConfig } from '../src/config.mjs';
+import { noteUnused } from '../src/cli-exec.mjs';
+import { PRIVATE, SYSTEM, WINDOWS } from './cli-stubs.mjs';
+import { makeTemp, removeTemp, until } from './helpers.mjs';
 
 test('dates: fixed days, moving Sundays, leap years, one-offs', () => {
   const n = (kind, from, o = {}, b = '') => D.nextDate({ kind, yearly: 1, ...o }, b, from);
@@ -148,14 +152,18 @@ test('the hash command: its line works in .env, and it never takes a password as
 });
 
 test('the server starts for real, keeps its data private, and the calendar command rotates the link', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gift-scout-')), root = fileURLToPath(new URL('..', import.meta.url)), port = 20_000 + Math.floor(Math.random() * 12_000); // below the ports Linux gives to outgoing connections, which refuse a listener for a while
-  const env = { PATH: process.env.PATH, DATA_DIR: dir, HOST: '127.0.0.1', PORT: String(port), GEMINI_API_KEY: '', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', AI_BASE_URL: '', AI_PROVIDER: '', APP_PASSWORD: '', APP_PASSWORD_HASH: '', CLAUDE_CLI_ENABLED: '', AI_SUB_PROVIDER: '', AI_SUB_PROVIDERS: '', AI_API_PROVIDERS: '', AI_DEFAULT_ROUTE: '', AI_MODE: '', ALLOWED_HOSTS: '', APP_URL: '', TRUST_PROXY: '0' }, left = join(dir, 'tmp', `run-${spawnSync(process.execPath, ['-e', '']).pid}-x`); mkdirSync(left, { recursive: true });
-  const child = spawn(process.execPath, ['src/server.mjs'], { cwd: root, env });
+  const dir = makeTemp(), root = fileURLToPath(new URL('..', import.meta.url)), port = 20_000 + Math.floor(Math.random() * 12_000); // below the ports Linux gives to outgoing connections, which refuse a listener for a while
+  const env = { ...SYSTEM, DATA_DIR: dir, HOST: '127.0.0.1', PORT: String(port), GEMINI_API_KEY: '', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', AI_BASE_URL: '', AI_PROVIDER: '', APP_PASSWORD: '', APP_PASSWORD_HASH: '', CLAUDE_CLI_ENABLED: '', AI_SUB_PROVIDER: '', AI_SUB_PROVIDERS: '', AI_API_PROVIDERS: '', AI_DEFAULT_ROUTE: '', AI_MODE: '', ALLOWED_HOSTS: '', APP_URL: '', TRUST_PROXY: '0' }, left = join(dir, 'tmp', `run-${spawnSync(process.execPath, ['-e', '']).pid}-x`); mkdirSync(left, { recursive: true }); noteUnused(left);
+  const child = spawn(process.execPath, [join(root, 'src/server.mjs')], { cwd: dirname(dir), env: { ...env, DATA_DIR: basename(dir) } }), over = once(child, 'exit'); // a relative one counts from where it is started
   try {
     let out = ''; for await (const c of child.stdout) { out += c; if (/AI is off/.test(out)) break; }
     const page = await fetch(`http://127.0.0.1:${port}/settings`); assert.equal(page.status, 200); const token = /token=([\w-]+)/.exec(await page.text())[1], feed = (t) => fetch(`http://127.0.0.1:${port}/calendar.ics?token=${t}`).then((r) => r.status);
     assert.equal(await feed(token), 200); const next = /token=([\w-]+)/.exec(execFileSync(process.execPath, ['bin/reset-ics-token.mjs'], { cwd: root, env, encoding: 'utf8' }))[1]; assert.equal(await feed(token), 403); assert.equal(await feed(next), 200);
-    assert.equal(statSync(join(dir, 'gift-scout.db')).mode & 0o077, 0); assert.equal(readdirSync(join(dir, 'snapshots')).length, 1); assert.equal(existsSync(left), false); // what an earlier run left behind
+    assert.equal(statSync(join(dir, 'gift-scout.db')).mode & 0o777, PRIVATE); assert.equal(readdirSync(join(dir, 'snapshots')).length, 1); await until(() => !existsSync(left)); // what an earlier run left behind
     const open = spawnSync(process.execPath, ['src/server.mjs'], { cwd: root, env: { ...env, HOST: '0.0.0.0', ALLOWED_HOSTS: 'x' }, encoding: 'utf8' }); assert.equal(open.status, 1); assert.match(open.stderr, /needs a password/); // and not without a password
-  } finally { child.kill(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { child.kill(); await over; removeTemp(dir); }
+});
+test('the data folder is always a full path, whichever way it is written', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url)); assert.equal(dataDirOf({}), join(root, 'data')); assert.equal(dataDirOf({ DATA_DIR: ' ' }), join(root, 'data'));
+  for (const DATA_DIR of ['x/y', './x/y', ' x/y ', resolve('x/y'), ...(WINDOWS ? ['x\\y', '.\\x\\y'] : [])]) assert.equal(readConfig({ DATA_DIR }).dataDir, resolve('x/y'), DATA_DIR);
 });

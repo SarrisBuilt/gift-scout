@@ -153,14 +153,21 @@ function readModels(val, provider, prefixes) {
   const wrong = efforts.find(([, e]) => !levels.includes(e))?.[0]; if (wrong) return { error: `${wrong} in .env is not valid. Use one of: ${levels.join(', ')}, or leave it empty.` };
   return { planModel, scoutModel, models, effort: efforts[0]?.[1] ?? '', customEfforts };
 }
-/** A program name to look up in PATH, or a full path. No shell ever sees it, and nothing that would mean something to one is accepted. */
-const isBinary = (s) => !/[\s\p{Cc}"'`$&|;<>()[\]{}*?!~#%^\\]/u.test(s) && !s.startsWith('-') && (!s.includes('/') || s.startsWith('/'));
+/**
+ * A program name to look up in PATH, or a full path: /opt/claude, C:\Program Files (x86)\Claude\claude.exe. No shell ever sees it, and nothing that would mean
+ * something to one is accepted, except the spaces and brackets such folders have. Not a network folder, and not a way up to another one.
+ */
+export function isBinary(s) {
+  const windows = /^[a-z]:[\\/]/i.test(s), full = windows || /^\/(?!\/)/.test(s);
+  if (!s || s !== s.trim() || s.startsWith('-') || /[^\S ]|[\p{Cc}"'`$&|;<>[\]{}*?!~#%^]/u.test(s) || s.split(/[\\/]/).includes('..')) return false;
+  return windows ? !s.includes(':', 2) : full ? !/[\\()]/.test(s) : !/[\\/:() ]/.test(s);
+}
 /** A CLI on this machine. Never used just because it is installed: it spends the owner's plan. */
 function readCli(val, provider, prefixes) {
   const { error, ...models } = readModels(val, provider, prefixes);
   if (error) return { error };
   const setting = `${provider.toUpperCase()}_BIN`, c = { mode: 'subscription', provider, label: PROVIDERS[provider].label, web: true, endpoint: '', bin: val(setting) || provider, ...models };
-  if (!isBinary(c.bin)) return { error: `${setting} in .env must be a command name, such as ${provider}, or a full path, without spaces or special characters.` };
+  if (!isBinary(c.bin)) return { error: `${setting} in .env must be a command name, such as ${provider}, or a full path on this machine, without special characters.` };
   if (provider !== 'agy') return c;
   const quotaReserve = Number(val('AGY_QUOTA_RESERVE') || 0.03), requireTier = val('AGY_REQUIRE_TIER');
   if (!(quotaReserve >= 0 && quotaReserve <= 0.95)) return { error: 'AGY_QUOTA_RESERVE in .env must be a share from 0 to 0.95, like 0.03. 0 turns the check off.' };

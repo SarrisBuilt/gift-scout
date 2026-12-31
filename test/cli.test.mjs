@@ -5,24 +5,23 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, sta
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AiError, createAi, readAiConfig } from '../src/ai.mjs';
-import { CliError, childEnv, cleanDeadJobDirs, runCli } from '../src/cli-exec.mjs';
+import { CliError, childEnv, cleanDeadJobDirs, noteUnused, runCli } from '../src/cli-exec.mjs';
 import { createCli, installGate, probe, resetProbes } from '../src/cli-providers.mjs';
 import { openDb } from '../src/db.mjs';
 import { createSpend } from '../src/pricing.mjs';
 import { PICKS, providerSchema } from '../src/validate.mjs';
-import { HELP, codexSignIn, jobDirs, jwt, stub, usage } from './cli-stubs.mjs';
+import { HELP, LINKS, PRIVATE, SLOW, SYSTEM, WINDOWS, alive, codexSignIn, jobDirs, jwt, runHook, stub, usage } from './cli-stubs.mjs';
 import { fakeFetch, tempDir, until } from './helpers.mjs';
 
 const GOOD = { picks: [{ id: 0, why: 'w', unusual: '', watch_out: '' }] }, SCHEMA = JSON.stringify(providerSchema(PICKS)), CLIS = ['agy', 'claude', 'codex'];
 const SECRETS = Object.fromEntries(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'AI_API_KEY', 'CODEX_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'APP_PASSWORD', 'CRON_SECRET'].map((k) => [k, `not-real-${k}`]));
 const failure = async (p) => { try { await p; } catch (e) { return e; } throw new Error('it did not fail'); };
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 /** createAi on a stand-in, with every key set, a limit that would stop any API call, and a fetch that must stay unused. */
 function setup(t, provider, play = {}, env = {}) {
   const home = tempDir(t), dataDir = tempDir(t), cli = stub(tempDir(t), provider, { answers: [['SYS', GOOD]], ...play }), db = openDb(':memory:'), logged = [], fetchImpl = fakeFetch(() => { throw new Error('no HTTP here'); });
   const config = readAiConfig({ ...SECRETS, AI_PROVIDER: provider, [`${provider.toUpperCase()}_BIN`]: cli.bin, ...env }); assert.equal(config.state, 'ready', config.error);
-  codexSignIn(home); const base = { PATH: process.env.PATH, HOME: home, LANG: 'C', TZ: 'UTC', XDG_RUNTIME_DIR: home, CODEX_HOME: home, NODE_OPTIONS: '', ...SECRETS };
+  codexSignIn(home); const base = { ...SYSTEM, HOME: home, LANG: 'C', TZ: 'UTC', XDG_RUNTIME_DIR: home, CODEX_HOME: home, NODE_OPTIONS: '', ...SECRETS };
   const ai = createAi({ config, spend: createSpend(db, { budgetUsd: 0.0001 }), dataDir, env: base, fetchImpl, log: (l) => logged.push(l) });
   const ask = (o = {}) => ai.ask({ kind: o.web ? 'scout' : 'plan', name: 'picks', system: 'SYS', user: 'USER', schema: PICKS, maxTokens: 1000, timeoutMs: 5000, ...o });
   return { ai, ask, cli, home, dataDir, logged, config, base, fetchImpl, clean: () => { assert.deepEqual(jobDirs(dataDir), []); assert.equal(fetchImpl.calls.length, 0); assert.equal(db.prepare('SELECT count(*) n FROM spend').get().n, 0); } };
@@ -40,42 +39,53 @@ const FAMILY = "const c = require('child_process').spawn(process.execPath, ['-e'
 
 test('only the listed variables reach a program', () => {
   const ok = Object.fromEntries(['HOME', 'PATH', 'USER', 'LOGNAME', 'LANG', 'TERM', 'TMPDIR', 'TZ', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR'].map((k) => [k, 'x']));
-  assert.deepEqual(childEnv({ ...SECRETS, ...ok, CODEX_HOME: 'c', NODE_OPTIONS: 'n', XDG_SECRET_KEY: 's' }), ok); assert.deepEqual(childEnv({ CODEX_HOME: 'c', HOME: 'h' }, { CODEX_HOME: 'ours' }), { HOME: 'h', CODEX_HOME: 'ours' });
+  assert.deepEqual(childEnv({ ...SECRETS, ...ok, CODEX_HOME: 'c', NODE_OPTIONS: 'n', XDG_SECRET_KEY: 's' }, {}, 'linux'), ok); assert.deepEqual(childEnv({ CODEX_HOME: 'c', HOME: 'h' }, { CODEX_HOME: 'ours' }), { HOME: 'h', CODEX_HOME: 'ours' });
 });
 test('a step before the run shares its folder, its variables and its end, and a relative data folder works', async (t) => {
   const dataDir = tempDir(t), say = (what) => ['-e', `console.log(process.cwd(), process.env.X, ${JSON.stringify(what)})`], session = async (io) => { const lines = []; io.onLine((l) => lines.push(l)); io.end(); await io.closed; return lines; }; let first, folder;
   const o = { dataDir: relative(process.cwd(), dataDir), session, timeoutMs: 20_000, vars: (dir) => ({ X: join(dir, 'x') }), prepare: async (dir, step) => { folder = dir; first = await step({ args: say('one') }); assert.ok(existsSync(dir)); return say('two'); } };
-  assert.deepEqual([await node(dataDir, '', o), first], [[`${folder} ${folder}/x two`], [`${folder} ${folder}/x one`]]); assert.deepEqual(jobDirs(dataDir), []);
-  const e = await failure(node(dataDir, '', { ...o, prepare: (dir, step) => step({ args: ['-e', 'setInterval(() => {}, 1000)'], timeoutMs: 300 }) })); assert.equal(e.code, 'timeout'); assert.deepEqual(jobDirs(dataDir), []);
+  assert.deepEqual([await node(dataDir, '', o), first], [[`${folder} ${join(folder, 'x')} two`], [`${folder} ${join(folder, 'x')} one`]]); assert.deepEqual(jobDirs(dataDir), []);
+  const e = await failure(node(dataDir, '', { ...o, prepare: (dir, step) => step({ args: ['-e', 'setInterval(() => {}, 1000)'], timeoutMs: 300 * SLOW }) })); assert.equal(e.code, 'timeout'); assert.deepEqual(jobDirs(dataDir), []);
 });
 test('a run has a private folder, whole lines, the end of stderr, and leaves nothing behind', async (t) => {
   const dataDir = tempDir(t); let seen;
   const out = await node(dataDir, '', { prepare: (dir) => { seen = { dir, mode: statSync(dir).mode & 0o777 }; return ['-e', "process.stdout.write('one\\ntw'); setTimeout(() => { process.stdout.write('o\\nlast'); process.stderr.write('x'.repeat(20000) + 'END'); process.exitCode = 3; }, 30)"]; } });
-  assert.deepEqual([out.lines, out.code, out.stderr.length, seen.mode], [['one', 'two', 'last'], 3, 8192, 0o700]); assert.match(out.stderr, /END$/); assert.match(relative(dataDir, seen.dir), new RegExp(`^tmp/run-${process.pid}-[0-9a-f-]{36}$`)); assert.deepEqual(jobDirs(dataDir), []);
+  assert.deepEqual([out.lines, out.code, out.stderr.length, seen.mode], [['one', 'two', 'last'], 3, 8192, WINDOWS ? 0o666 : 0o700]); assert.match(out.stderr, /END$/); assert.match(relative(dataDir, seen.dir), new RegExp(`^tmp[\\\\/]run-${process.pid}-[0-9a-f-]{36}$`)); assert.deepEqual(jobDirs(dataDir), []);
 });
 test('too much output ends the run at once, counting stdout and stderr together', async (t) => {
   // 3 MB on each, then it stays: neither is too much alone, and only the limit can end this.
   const dataDir = tempDir(t), started = Date.now(), e = await failure(node(dataDir, "process.on('SIGTERM', () => {}); for (const s of [process.stdout, process.stderr]) s.write('x'.repeat(3 * 1024 * 1024)); setInterval(() => {}, 1000)"));
-  assert.equal(e.code, 'too_large'); assert.ok(Date.now() - started < 2500); assert.deepEqual(jobDirs(dataDir), []);
+  assert.equal(e.code, 'too_large'); assert.ok(Date.now() - started < 2500 * SLOW); assert.deepEqual(jobDirs(dataDir), []);
 });
 test('a timeout, a stop and an ordinary end all take the whole family of processes along before the folder goes', async (t) => {
   await Promise.all(['timeout', 'stopped', 'ends'].map(async (how) => {
     const dataDir = tempDir(t), stop = new AbortController(); let pid;
-    const run = node(dataDir, `${FAMILY} ${how === 'ends' ? "c.stdout.once('data', () => { c.unref(); c.stdout.destroy(); });" : 'setInterval(() => {}, 1000);'}`, { timeoutMs: how === 'timeout' ? 1500 : 20_000, signal: stop.signal, session: async (io) => { io.onLine((l) => { pid = Number(l); if (how === 'stopped') stop.abort(); }); return (await io.closed).code; } });
+    const run = node(dataDir, `${FAMILY} ${how === 'ends' ? "c.stdout.once('data', () => { c.unref(); c.stdout.destroy(); });" : 'setInterval(() => {}, 1000);'}`, { timeoutMs: how === 'timeout' ? 1500 * SLOW : 60_000, signal: stop.signal, session: async (io) => { io.onLine((l) => { pid = Number(l); if (how === 'stopped') stop.abort(); }); return (await io.closed).code; } });
     if (how === 'ends') assert.equal(await run, 0); else assert.equal((await failure(run)).code, how);
     assert.ok(pid > 0, how); assert.equal(alive(pid), false, `${how}: ${pid} is still there`); assert.deepEqual(jobDirs(dataDir), []);
   }));
   const dataDir = tempDir(t); let prepared = false; assert.equal((await failure(node(dataDir, '', { signal: AbortSignal.abort(), prepare: () => { prepared = true; return []; } }))).code, 'stopped'); assert.equal(prepared, false);
 });
-test('our own exit ends what is running and takes its folder along', async (t) => {
+test('our own exit ends what is running, and the next start takes its folder away', async (t) => {
   const dataDir = tempDir(t), cli = stub(tempDir(t), 'claude', { stay: true, lines: [] }), exec = new URL('../src/cli-exec.mjs', import.meta.url).href;
   const server = spawn(process.execPath, ['--input-type=module', '-e', `import { runCli } from ${JSON.stringify(exec)}; process.on('SIGTERM', () => process.exit(0)); await runCli({ dataDir: ${JSON.stringify(dataDir)}, bin: ${JSON.stringify(cli.bin)}, timeoutMs: 60000, prepare: () => ['x'], session: (io) => { io.end('in'); return io.closed; } });`], { stdio: 'ignore' }), gone = new Promise((r) => { server.on('exit', r); });
-  await until(() => cli.runs().length); const { childPid } = JSON.parse(readFileSync(join(dataDir, 'tmp', jobDirs(dataDir)[0], '.owner.json'), 'utf8')); server.kill('SIGTERM'); await gone; await until(() => !alive(childPid)); assert.deepEqual(jobDirs(dataDir), []);
+  await until(() => cli.runs().length, 10_000 * SLOW); const { childPid } = JSON.parse(readFileSync(join(dataDir, 'tmp', jobDirs(dataDir)[0], '.owner.json'), 'utf8')); assert.ok(childPid > 1); server.kill('SIGTERM'); await gone; await until(() => !alive(childPid));
+  assert.equal(jobDirs(dataDir).length, 1); await cleanDeadJobDirs(dataDir); assert.deepEqual(jobDirs(dataDir), []); // an exit cannot wait to see that all of it has ended
+});
+test('what cannot be ended keeps its folder and its note, also when the server exits', { skip: WINDOWS }, async (t) => {
+  // In that server no process group can be signalled or looked at, as if it belonged to somebody else.
+  const dataDir = tempDir(t), exec = new URL('../src/cli-exec.mjs', import.meta.url).href, code = `import { readdirSync, readFileSync } from 'node:fs'; const real = process.kill.bind(process); let refused = 0; process.kill = (pid, s) => { if (pid < 0) { if (s) refused++; throw Object.assign(new Error('no'), { code: 'EPERM' }); } return real(pid, s); };
+    const { killGroup, runCli } = await import(${JSON.stringify(exec)}); let pid; await runCli({ dataDir: ${JSON.stringify(dataDir)}, bin: process.execPath, timeoutMs: 60000, args: ['-e', "console.log(process.pid); setInterval(() => {}, 1000)"], session: (io) => new Promise((r) => { io.onLine((l) => { pid = Number(l); r(); }); }) });
+    const ended = await killGroup(pid, 0), [dir] = readdirSync(${JSON.stringify(join(dataDir, 'tmp'))}), before = refused; process.on('exit', () => console.log(JSON.stringify({ pid, ended, dir, tried: refused > before, note: readFileSync(${JSON.stringify(join(dataDir, 'tmp'))} + '/' + dir + '/.owner.json', 'utf8') }))); process.exit(0);`;
+  const server = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] }); let out = ''; server.stdout.on('data', (d) => { out += d; }); await new Promise((r) => { server.on('close', r); });
+  const { pid, ended, dir, tried, note } = JSON.parse(out); t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* as it should be */ } }); assert.deepEqual([ended, tried, alive(pid)], [false, true, true]);
+  assert.deepEqual(jobDirs(dataDir), [dir]); assert.equal(readFileSync(join(dataDir, 'tmp', dir, '.owner.json'), 'utf8'), note); assert.deepEqual([JSON.parse(note).state, JSON.parse(note).childPid], ['running', pid]);
+  await cleanDeadJobDirs(dataDir); assert.deepEqual([alive(pid), jobDirs(dataDir)], [false, []]); // the next one can, and only then it goes
 });
 test('left-over folders of dead servers go, those of living ones stay', async (t) => {
   const dataDir = tempDir(t), other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']); t.after(() => other.kill('SIGKILL')); const dead = spawnSync(process.execPath, ['-e', '']).pid;
   await cleanDeadJobDirs(dataDir); // no folder yet
-  const keep = [`run-${process.pid}-a`, `run-${other.pid}-b`, 'run-0-c', 'run-x-d', 'something-else']; for (const d of [...keep, `run-${dead}-e`, `run-${dead}-f`]) { mkdirSync(join(dataDir, 'tmp', d), { recursive: true }); writeFileSync(join(dataDir, 'tmp', d, 'f'), ''); }
+  const keep = [`run-${process.pid}-a`, `run-${other.pid}-b`, 'run-0-c', 'run-x-d', 'something-else']; for (const d of [...keep, `run-${dead}-e`, `run-${dead}-f`]) { mkdirSync(join(dataDir, 'tmp', d), { recursive: true }); writeFileSync(join(dataDir, 'tmp', d, 'f'), ''); noteUnused(join(dataDir, 'tmp', d)); }
   await cleanDeadJobDirs(dataDir); assert.deepEqual(jobDirs(dataDir).sort(), keep.sort());
 });
 const LINUX = existsSync('/proc/self/stat'), startOf = (pid) => readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ')[19];
@@ -88,11 +98,11 @@ test('what a killed server left running is ended by the next one, before its fol
   server.kill('SIGKILL'); await gone; assert.ok(alive(owner.childPid), 'nobody was left to stop it');
   await cleanDeadJobDirs(dataDir); assert.equal(alive(owner.childPid), false); assert.deepEqual(jobDirs(dataDir), []);
 });
-test('a process that only has the number of an old one is never signalled', { skip: !LINUX }, async (t) => {
+test('a process that only has the number of an old one is never signalled, and only when it is shown to be another one the folder goes', { skip: !LINUX }, async (t) => {
   const dataDir = tempDir(t), dead = spawnSync(process.execPath, ['-e', '']).pid, p = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => process.exit(9)); console.log('up'); setInterval(() => {}, 1000)"], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] }); t.after(() => p.kill('SIGKILL')); await new Promise((r) => { p.stdout.once('data', r); });
   const childPid = p.pid, childStart = startOf(childPid), bin = 'node';
   for (const [i, o] of [{ childPid, childStart: String(Number(childStart) - 1), bin }, { childPid, childStart: null, bin }, { childPid, childStart, bin: '/opt/some-cli' }, { childPid: 1, childStart, bin }, null].entries()) { const d = join(dataDir, 'tmp', `run-${dead}-${i}`); mkdirSync(d, { recursive: true }); writeFileSync(join(d, '.owner.json'), JSON.stringify(o)); }
-  await cleanDeadJobDirs(dataDir); await new Promise((r) => setTimeout(r, 100)); assert.deepEqual([p.exitCode, p.signalCode, alive(childPid)], [null, null, true]); assert.deepEqual(jobDirs(dataDir), []);
+  await cleanDeadJobDirs(dataDir); await new Promise((r) => setTimeout(r, 100)); assert.deepEqual([p.exitCode, p.signalCode, alive(childPid)], [null, null, true]); assert.deepEqual(jobDirs(dataDir).sort(), [1, 2, 3, 4].map((i) => `run-${dead}-${i}`)); // another start time is the proof; the rest leaves it open
 });
 
 // ---- what each one is started with ----
@@ -110,7 +120,7 @@ test('codex: the exact arguments, with search off or live, and the question on s
   const a = setup(t, 'codex'); assert.deepEqual((await a.ask()).data, GOOD); assert.deepEqual((await a.ask({ web: true })).data, GOOD);
   for (const [i, r] of a.cli.runs().entries()) {
     assert.deepEqual(r.args, ['exec', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', ...['shell_tool', 'unified_exec', 'apps', 'browser_use', 'computer_use', 'image_generation', 'multi_agent', 'hooks', 'plugins', 'view_image'].flatMap((f) => ['--disable', f]), '--sandbox', 'read-only', '-c', `web_search="${i ? 'live' : 'disabled'}"`, '-c', 'mcp_servers={}', '-c', 'project_doc_max_bytes=0', '-c', 'model_reasoning_effort="medium"', '-C', r.cwd, '-m', 'gpt-6-astra', '--json', '--output-schema', join(r.cwd, 'schema.json'), '-']);
-    assert.deepEqual(r.files['schema.json'], { text: SCHEMA, mode: 0o600 }); assert.match(r.stdin, /^SYS\n\n[^]*\n\nUSER$/); assert.ok(r.cwd.startsWith(join(a.dataDir, 'tmp', `run-${process.pid}-`)) && !existsSync(r.cwd));
+    assert.deepEqual(r.files['schema.json'], { text: SCHEMA, mode: PRIVATE }); assert.match(r.stdin, /^SYS\n\n[^]*\n\nUSER$/); assert.ok(r.cwd.startsWith(join(a.dataDir, 'tmp', `run-${process.pid}-`)) && !existsSync(r.cwd));
   }
   assert.deepEqual(a.cli.checks().map((c) => c.args), [['login', 'status'], ['login', 'status']]); a.clean();
 });
@@ -119,15 +129,17 @@ test('agy: the whole conversation, and its gate in place in both modes', async (
   const got = a.cli.got(); assert.deepEqual(got.slice(0, 4).map((m) => m.method), ['initialize', 'session/new', 'session/set_model', 'session/prompt']); assert.equal(got[2].params.modelId, 'gemini-helium-high'); const said = got[3].params.prompt[0].text; assert.ok(said.startsWith('SYS\n\nUse no tools') && said.includes('\n\nUSER\n\n') && said.endsWith(SCHEMA));
   for (const [i, r] of a.cli.runs().entries()) {
     assert.deepEqual(r.args, ['acp', '--include-default-customizations=false']); assert.deepEqual(got[i * 4 + 1].params, { cwd: r.cwd, mcpServers: [] });
-    const [hook] = JSON.parse(r.files['.agents/hooks.json'].text)['gift-scout-gate'].PreToolUse; assert.equal(hook.matcher, '.*'); // run it the way agy does, through a shell
-    const says = (name) => JSON.parse(spawnSync('sh', ['-c', hook.hooks[0].command], { input: JSON.stringify({ toolCall: { name } }), encoding: 'utf8' }).stdout).decision;
-    assert.deepEqual(['search_web', 'run_command', 'read_file', 'read_url_content', 'call_mcp_tool'].map(says), [i ? 'ask' : 'deny', 'deny', 'deny', 'deny', 'deny']);
+    const [hook] = JSON.parse(r.files['.agents/hooks.json'].text)['gift-scout-gate'].PreToolUse; assert.equal(hook.matcher, '.*'); // run it the way agy does, through a shell and from its folder
+    const folder = tempDir(t), script = r.files['.agents/gate.cmd']; assert.equal(!!script, WINDOWS); if (script) writeFileSync(join(folder, 'gate.cmd'), script.text, 'latin1');
+    const says = (name) => JSON.parse(runHook(hook.hooks[0].command, JSON.stringify({ toolCall: { name } }), folder)).decision;
+    assert.deepEqual(['search_web', 'run_command', 'read_file', 'read_url_content', 'call_mcp_tool', 'WebFetch'].map(says), [i ? 'ask' : 'deny', ...Array(5).fill('deny')]);
   }
   a.clean();
 });
 test('no key and no password reaches a program, CODEX_HOME only codex', async (t) => {
   for (const who of CLIS) { const a = setup(t, who); await a.ask(); const seen = a.cli.log().filter((l) => l.args); assert.equal(seen.length, who === 'codex' ? 4 : 3);
-    for (const l of seen) { assert.deepEqual(Object.keys(l.env).filter((k) => k !== '__CF_USER_TEXT_ENCODING').sort(), ['HOME', 'LANG', 'PATH', 'TZ', 'XDG_RUNTIME_DIR', ...(who === 'codex' ? ['CODEX_HOME'] : [])].sort()); assert.ok(!JSON.stringify(l).includes('not-real')); } }
+    const own = who === 'codex' ? ['CODEX_HOME'] : who === 'agy' && WINDOWS ? ['USERPROFILE'] : [];
+    for (const l of seen) { assert.deepEqual(Object.keys(l.env).filter((k) => k !== '__CF_USER_TEXT_ENCODING' && !k.startsWith('=')).sort(), ['HOME', 'LANG', 'TZ', 'XDG_RUNTIME_DIR', ...Object.keys(SYSTEM), ...own].sort()); if (WINDOWS && who === 'agy') assert.equal(l.env.USERPROFILE, a.home); assert.ok(!JSON.stringify(l).includes('not-real')); } }
 });
 
 // ---- nothing is sent unless it is a subscription ----
@@ -144,8 +156,9 @@ test('codex: signed out, an API key, or an unclear answer', async (t) => {
 async function refusedFile(t, change, re) { const a = setup(t, 'codex'), file = join(a.home, 'auth.json'); change(file, a.home); await unsent(a, re); assert.equal(a.cli.checks().length, 0); assert.ok(!/pretend/.test(a.logged.join())); }
 test('codex: a sign-in file that is a link, open to others, missing, for an API key or about to run out is refused', async (t) => {
   const elsewhere = codexSignIn(tempDir(t));
-  await refusedFile(t, (file) => { rmSync(file); symlinkSync(elsewhere, file); }, /cannot be trusted.*not a link/); await refusedFile(t, (file) => { renameSync(file, `${file}.real`); symlinkSync(`${file}.real`, file); }, /cannot be trusted/);
-  for (const mode of [0o644, 0o640, 0o604, 0o620]) await refusedFile(t, (file) => chmodSync(file, mode), /nobody else can read.*codex login/);
+  if (LINKS) { await refusedFile(t, (file) => { rmSync(file); symlinkSync(elsewhere, file); }, /cannot be trusted.*may be a link/); await refusedFile(t, (file) => { renameSync(file, `${file}.real`); symlinkSync(`${file}.real`, file); }, /cannot be trusted/); }
+  { const a = setup(t, 'codex'), alias = join(tempDir(t), 'alias'); symlinkSync(a.home, alias, 'junction'); a.base.CODEX_HOME = alias; await unsent(a, /cannot be trusted.*may be a link/); assert.match(a.logged.join(), /a folder above it is a link/); assert.equal(a.cli.checks().length, 0); } // the file itself is fine, the way to it is not
+  if (!WINDOWS) for (const mode of [0o644, 0o640, 0o604, 0o620]) await refusedFile(t, (file) => chmodSync(file, mode), /nobody else can read.*codex login/);
   await refusedFile(t, (file) => rmSync(file), /has no sign-in file.*codex login.*keyring/); await refusedFile(t, (file) => { rmSync(file); mkdirSync(file, { mode: 0o700 }); }, /cannot be trusted/);
   for (const bad of ['', 'not json', `"${'x'.repeat(1024 * 1024)}"`]) await refusedFile(t, (_, home) => codexSignIn(home, bad), /cannot be trusted/);
   for (const o of [{ auth_mode: 'apikey' }, { auth_mode: 'apikey', OPENAI_API_KEY: 'pretend' }, { OPENAI_API_KEY: 'pretend' }]) await refusedFile(t, (_, home) => codexSignIn(home, o), /not signed in to a subscription.*API account/);
@@ -171,7 +184,7 @@ test('codex: works in a home with nothing in it but a copy of the sign-in, the s
   const a = setup(t, 'codex', { wait: true }), file = join(a.home, 'auth.json'), original = readFileSync(file, 'utf8'); for (const f of ['AGENTS.md', 'config.toml', 'hooks.json']) writeFileSync(join(a.home, f), 'user-own-rules');
   const run = a.ask(); await until(() => a.cli.checks().length); codexSignIn(a.home, { auth_mode: 'apikey', OPENAI_API_KEY: 'swapped' }); await until(() => a.cli.runs().length); a.cli.play({ wait: false }); assert.deepEqual((await run).data, GOOD);
   const [check] = a.cli.checks(), [exec] = a.cli.runs(); assert.equal(check.cwd, exec.cwd);
-  for (const l of [check, exec]) { assert.equal(l.env.CODEX_HOME, join(l.cwd, 'codex-home')); assert.deepEqual(Object.keys(l.files).filter((f) => f.startsWith('codex-home')), ['codex-home/auth.json']); assert.deepEqual(l.files['codex-home/auth.json'], { text: original, mode: 0o600 }); assert.ok(!/user-own-rules|swapped/.test(JSON.stringify(l))); }
+  for (const l of [check, exec]) { assert.equal(l.env.CODEX_HOME, join(l.cwd, 'codex-home')); assert.deepEqual(Object.keys(l.files).filter((f) => f.startsWith('codex-home')), ['codex-home/auth.json']); assert.deepEqual(l.files['codex-home/auth.json'], { text: original, mode: PRIVATE }); assert.ok(!/user-own-rules|swapped/.test(JSON.stringify(l))); }
   assert.notEqual(readFileSync(file, 'utf8'), original); await unsent(Object.assign(a, { cli: { ...a.cli, runs: () => a.cli.log().filter((l) => l.stdin !== undefined).slice(1) } }), /not signed in to a subscription/); // and the next question sees the change
   for (const p of a.cli.probes()) assert.equal(p.env.CODEX_HOME, p.cwd); // the look at its options does not touch the user's home either
   const other = setup(t, 'codex'); delete other.base.CODEX_HOME; mkdirSync(join(other.home, '.codex')); renameSync(join(other.home, 'auth.json'), join(other.home, '.codex', 'auth.json')); assert.deepEqual((await other.ask()).data, GOOD); // where it is without CODEX_HOME
@@ -179,7 +192,7 @@ test('codex: works in a home with nothing in it but a copy of the sign-in, the s
 test('agy: its own settings may not name another provider', async (t) => {
   const with_ = (text, link) => { const a = setup(t, 'agy'), dir = join(a.home, '.gemini', 'antigravity-cli'), file = join(dir, 'settings.json'); mkdirSync(dir, { recursive: true }); writeFileSync(link ? `${file}.real` : file, text); if (link) symlinkSync(`${file}.real`, file); return a; };
   for (const text of ['{"permissions":{"v2Migrated":true}}', '{"modelProvider":""}', '{"modelProvider":null}']) assert.deepEqual((await with_(text).ask()).data, GOOD);
-  for (const a of [with_('{"modelProvider":"gemini"}'), with_('{"modelProvider":"vertex"}'), with_('{"modelProvider":{"a":1}}'), with_('not json'), with_(''), with_('null'), with_('[]'), with_('{}', true)]) { await unsent(a, /could be billed to an API account\. Nothing was sent.*modelProvider/); assert.equal(a.cli.checks().length + a.cli.runs().length, 0); }
+  for (const a of [with_('{"modelProvider":"gemini"}'), with_('{"modelProvider":"vertex"}'), with_('{"modelProvider":{"a":1}}'), with_('not json'), with_(''), with_('null'), with_('[]'), ...(LINKS ? [with_('{}', true)] : [])]) { await unsent(a, /could be billed to an API account\. Nothing was sent.*modelProvider/); assert.equal(a.cli.checks().length + a.cli.runs().length, 0); }
   const dir = setup(t, 'agy'); mkdirSync(join(dir.home, '.gemini', 'antigravity-cli', 'settings.json'), { recursive: true }); await unsent(dir, /modelProvider/);
 });
 
@@ -223,7 +236,7 @@ test('a tool that is not allowed ends the run at once', async (t) => {
     ['agy', { stay: true, updates: [{ sessionUpdate: 'tool_call', toolCallId: 't', status: 'pending', name: 'run_command' }, { sessionUpdate: 'tool_call_update', toolCallId: 't', status: 'completed', name: 'search_web' }] }]];
   const searches = [['claude', claude('WebSearch')], ['codex', codex('web_search')], ['agy', agy('search_web', 'in_progress')]];
   await Promise.all([...both.flatMap(([who, play]) => [[who, play, false], [who, play, true]]), ...searches.map(([who, play]) => [who, play, false])].map(async ([who, play, web]) => {
-    const a = setup(t, who, play), e = await failure(a.ask({ web, signal: AbortSignal.timeout(8000) })); assert.match(e.message, /tried to use a tool/, JSON.stringify([who, play, web])); a.clean();
+    const a = setup(t, who, play), e = await failure(a.ask({ web, signal: AbortSignal.timeout(8000 * SLOW) })); assert.match(e.message, /tried to use a tool/, JSON.stringify([who, play, web])); a.clean();
   }));
 });
 test('during a search, the search itself is fine, and so is a tool that was refused', async (t) => {
@@ -238,11 +251,12 @@ test('agy: permission only for the search, only during a search, and only in wor
     const a = setup(t, 'agy', { permission: { toolCall: { name }, options } }); await a.ask({ web }); assert.deepEqual(a.cli.got().at(-1), { jsonrpc: '2.0', id: 'ask-1', result: { outcome } }, JSON.stringify([web, name, options])); a.clean();
   }));
 });
-test('the gate refuses what it cannot read, and a gate that does not refuse stops the run', (t) => {
+test('the gate refuses what it cannot read, and a gate that does not refuse stops the run', async (t) => {
   const gate = fileURLToPath(new URL('../src/agy-gate.mjs', import.meta.url)), says = (input, ...mode) => { const r = spawnSync(process.execPath, [gate, ...mode], { input, encoding: 'utf8' }); assert.equal(r.status, 0); return JSON.parse(r.stdout).decision; };
   for (const input of ['', 'not json', 'null', '{}', '{"toolCall":{"name":["search_web"]}}', 'x'.repeat(300_000)]) assert.equal(says(input, '1'), 'deny'); for (const mode of [[], ['0'], ['true'], ['11']]) assert.equal(says('{"toolCall":{"name":"search_web"}}', ...mode), 'deny');
-  const dir = tempDir(t); for (const [name, code] of [['ask', 'console.log(\'{"decision":"ask"}\')'], ['deny', 'console.log(\'{"decision":"deny"}\')'], ['mute', ''], ['crash', 'process.exit(1)']]) {
-    const file = join(dir, `${name}.mjs`); writeFileSync(file, code); assert.throws(() => installGate(dir, false, file), (e) => e instanceof CliError && e.code === 'gate', name); assert.ok(!existsSync(join(dir, '.agents')));
+  for (const [name, code] of [['ask', 'console.log(\'{"decision":"ask"}\')'], ['deny', 'console.log(\'{"decision":"deny"}\')'], ['mute', ''], ['crash', 'process.exit(1)'], ['late no', 'console.log(\'{"decision":"deny"}\'); process.exitCode = 1'], ['all but bad input', 'let s = ""; for await (const c of process.stdin) s += c; JSON.parse(s); console.log(\'{"decision":"deny"}\')']]) for (const web of [false, true]) {
+    const dir = tempDir(t), file = join(dir, 'gate.mjs'); writeFileSync(file, code); if (name === 'deny' && !web) { await installGate(dir, web, { gate: file }); assert.ok(existsSync(join(dir, '.agents', 'hooks.json'))); continue; } // all that is wanted without a search
+    await assert.rejects(installGate(dir, web, { gate: file }), (e) => e instanceof CliError && e.code === 'gate' && !e.detail.includes(dir), `${name} ${web}`); assert.ok(!existsSync(join(dir, '.agents', 'hooks.json')));
   }
 });
 
@@ -260,7 +274,7 @@ test('every answer is checked, every failure is said plainly, and the program is
 test('a stop, a deadline and a missing program have plain words, and leave no folder', async (t) => {
   await Promise.all(CLIS.map(async (who) => {
     const hangs = { stay: true, lines: [] }, a = setup(t, who, hangs), stop = new AbortController(), run = failure(a.ask({ signal: stop.signal })); await until(() => a.cli.runs().length); stop.abort(); assert.equal((await run).code, 'stopped'); a.clean();
-    const slow = setup(t, who, hangs), e = await failure(createCli({ c: slow.config.subscription, dataDir: slow.dataDir, env: slow.base })({ model: slow.config.subscription.planModel, system: 'SYS', user: 'USER', schema: {}, web: false, timeoutMs: 700 })); assert.equal(e.code, 'timeout'); slow.clean();
+    const slow = setup(t, who, hangs), e = await failure(createCli({ c: slow.config.subscription, dataDir: slow.dataDir, env: slow.base })({ model: slow.config.subscription.planModel, system: 'SYS', user: 'USER', schema: {}, web: false, timeoutMs: 700 * SLOW })); assert.equal(e.code, 'timeout'); slow.clean();
     const none = setup(t, who, {}, { [`${who.toUpperCase()}_BIN`]: '/nowhere/tool' }), missing = await failure(none.ask()); assert.match(missing.message, new RegExp(`was not found.*${who.toUpperCase()}_BIN`)); assert.doesNotMatch(missing.message, /nowhere/); none.clean();
     const before = setup(t, who); assert.equal((await failure(before.ask({ signal: AbortSignal.abort() }))).code, 'stopped'); assert.equal(before.cli.log().length, 0);
   }));

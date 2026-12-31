@@ -6,7 +6,7 @@ import { addDays, today } from '../src/dates.mjs';
 import { openDb } from '../src/db.mjs';
 import { createSpend } from '../src/pricing.mjs';
 import { PICKS as SCHEMA } from '../src/validate.mjs';
-import { codexSignIn, stub } from './cli-stubs.mjs';
+import { SYSTEM, codexSignIn, stub } from './cli-stubs.mjs';
 import { fakeFetch, gemini, reply, settled, start, tempDir, until } from './helpers.mjs';
 
 const G = { GEMINI_API_KEY: 'g-key-123' }, O = { OPENAI_API_KEY: 'o-key-123' }, A = { ANTHROPIC_API_KEY: 'a-key-123' }, LOCAL = { AI_BASE_URL: 'http://127.0.0.1:11434/v1/', AI_API_KEY: 'c-key-123' };
@@ -69,7 +69,7 @@ test('which one is used: what .env says, and nothing at all when it could mean s
 });
 test('an ambiguous list setup refuses to send or bill anything until a default is picked', async (t) => {
   const p = programs(t), db = openDb(':memory:'), fetchImpl = web();
-  const ai = createAi({ config: readAiConfig({ AI_SUB_PROVIDERS: 'claude', AI_API_PROVIDERS: 'gemini', ...G, ...p.env }), spend: createSpend(db), dataDir: tempDir(t), env: { PATH: process.env.PATH, HOME: tempDir(t) }, fetchImpl });
+  const ai = createAi({ config: readAiConfig({ AI_SUB_PROVIDERS: 'claude', AI_API_PROVIDERS: 'gemini', ...G, ...p.env }), spend: createSpend(db), dataDir: tempDir(t), env: { ...SYSTEM, HOME: tempDir(t) }, fetchImpl });
   assert.equal(ai.status.state, 'unavailable'); assert.match(ai.status.error, PICK);
   await assert.rejects(ai.ask({ kind: 'plan', name: 'x', system: 'SYS', user: 'U', schema: SCHEMA, maxTokens: 1000, timeoutMs: 5000 }), { code: 'not_configured', message: PICK });
   assert.deepEqual([fetchImpl.calls.length, p.touched(), db.prepare('SELECT count(*) n FROM spend').get().n], [0, 0, 0]);
@@ -92,7 +92,7 @@ test('resolveRoute: the same address too, and older searches without one', () =>
 test('a subscription that fails touches no API and no other CLI', async (t) => {
   for (const who of CLIS) {
     const p = programs(t), home = tempDir(t), db = openDb(':memory:'), fetchImpl = web(); codexSignIn(home); p[who].play({ exit: 1, stderr: 'usage limit', lines: [] });
-    const ai = createAi({ config: readAiConfig({ ...SUBS, ...APIS, ...p.env, AI_PROVIDER: who }), spend: createSpend(db), dataDir: tempDir(t), env: { PATH: process.env.PATH, HOME: home, CODEX_HOME: home }, fetchImpl, log: () => {} });
+    const ai = createAi({ config: readAiConfig({ ...SUBS, ...APIS, ...p.env, AI_PROVIDER: who }), spend: createSpend(db), dataDir: tempDir(t), env: { ...SYSTEM, HOME: home, CODEX_HOME: home }, fetchImpl, log: () => {} });
     for (const kind of ['plan', 'scout']) await assert.rejects(ai.ask({ kind, name: 'x', system: 'SYS', user: 'U', schema: SCHEMA, web: kind === 'scout', maxTokens: 1000, timeoutMs: 5000 }), /limit/);
     assert.equal(p[who].runs().length, 2); assert.deepEqual([p.ran().reduce((a, b) => a + b), fetchImpl.calls.length, db.prepare('SELECT count(*) n FROM spend').get().n, ai.status.key], [2, 0, 0, `subscription:${who}`]);
   }

@@ -39,6 +39,8 @@ npm start
 
 Open **http://localhost:3030**. There is no `npm install` and no build step. It needs [Node 24](https://nodejs.org) or newer.
 
+This works natively on **Linux, macOS and Windows**, with API keys and with subscription CLIs. On Windows use PowerShell or a command prompt, and `copy` instead of `cp`. WSL2 is not needed.
+
 ### Run with Docker
 
 A container listens on the network, so it needs a password and the address you will type. Put these in `.env`:
@@ -97,19 +99,31 @@ If one of these is installed and signed in on the same machine, under the same u
 - **It gets no keys, files or settings.** None of the keys or passwords from `.env` reach it, and its own tools, MCP servers, hooks and rules are turned off. During a search it may use its web search, nothing else. If another tool starts anyway, it is stopped at once.
 - **It has to know the options for that.** Before the first question, Gift Scout reads the CLI's own `--help`. When an option it relies on is missing, nothing is sent. Update the CLI, then try again.
 - Searches are slower: each of the four may take up to 15 minutes.
-- If the command is not found, set `AGY_BIN`, `CLAUDE_BIN` or `CODEX_BIN` to its full path. The bundled Docker image contains none of them, so run Gift Scout with Node directly.
+- If the command is not found, set `AGY_BIN`, `CLAUDE_BIN` or `CODEX_BIN` to its full path. [On Windows](#subscription-clis-on-macos-and-windows) that is the `.exe` file or the Node script. The bundled Docker image contains none of them, so run Gift Scout with Node directly.
 
 **Codex** runs in a private, temporary home folder that holds only a checked copy of your `auth.json`, so your `AGENTS.md` and `config.toml` stay out of it. The copy is deleted after every question.
 
-- `auth.json` has to be a regular file, not a link, that belongs to you and that nobody else can read (`chmod 600`).
-- A sign-in that is only in the system keyring is not supported. Put `cli_auth_credentials_store = "file"` in Codex's `config.toml` and run `codex login` again.
+- `auth.json` has to be a regular file that belongs to you and that nobody else can read (`chmod 600`; on Windows your user profile sees to that). Neither it nor a folder above it may be a link.
+- A sign-in that is only in the system keyring, such as the macOS keychain, is not supported. Put `cli_auth_credentials_store = "file"` in Codex's `config.toml` and run `codex login` again.
 - A sign-in that could run out during the question, or that does not say how long it lasts, is refused, because a renewal inside the copy would be lost. Run `codex login` again when Gift Scout asks for it.
 
 **Antigravity** has to show that it runs on a plan, before every question:
 
-- Its `settings.json` may not set `modelProvider`, which would move it to an API key or another service.
+- Its `settings.json` may not set `modelProvider`, which would move it to an API key or another service. Neither that file nor a folder above it may be a link.
 - `agy usage` has to list the limits for Gemini models, and the plan has to be one that Gift Scout knows as a subscription. The server log names a plan it does not know.
 - Gift Scout stops when 3% of the plan's limit is left (`AGY_QUOTA_RESERVE`), and uses Gemini models only.
+
+### Subscription CLIs on macOS and Windows
+
+They run natively on both, and never through a shell.
+
+- **macOS:** Codex may keep its sign-in in the keychain, where Gift Scout cannot read it. Put `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`, then run `codex login` again.
+- **Windows, finding the CLI:** the folders in `PATH` are searched in order, and `.exe` comes before `.cmd`. A `.cmd` file is never run itself. When npm, pnpm or yarn wrote it for a Node program, Gift Scout starts that program directly. One that sets variables such as `NODE_PATH`, as pnpm often does, or that stands for an `.exe` file is not accepted.
+- **Windows, when Settings asks for it:** set `AGY_BIN`, `CLAUDE_BIN` or `CODEX_BIN` to the full path of the `.exe` file or of the Node script (`.js`, `.mjs` or `.cjs`), such as `CLAUDE_BIN='C:\Program Files\Claude\claude.exe'`. Use single quotes or none, because in double quotes `\n` and `\t` mean something else. Network folders (`\\server\share`) are not accepted.
+- **Windows, keeping hold of the CLI:** each one runs in a Windows job object, so that whatever it starts ends with it. Node cannot make one. So Gift Scout starts one hidden Windows PowerShell, which comes with Windows, and compiles a small helper in it (`Add-Type`) when a CLI is first used. Where an antivirus program or a policy blocks that, no CLI is started: Settings says so, and the server log says why. Allow it for Gift Scout, or use an API key.
+- **Windows, who can read your files:** there is no `chmod 600` there. Your sign-ins and the database are protected by the permissions of the folder they are in, so keep Gift Scout and its data inside your own user profile, on an NTFS drive.
+- **Windows, `agy`:** the folders of Gift Scout and of Node may not have `%`, `!`, `&` or `^` in their path. The check that keeps the tools of `agy` turned off cannot be started safely from there, so nothing is sent.
+- **When a CLI cannot be ended,** or cannot be shown to be the one Gift Scout started, the folder of that question stays in `data/tmp` and is looked at again at the next start. So does the one of a question that was cut off by stopping Gift Scout. One that stays for good can hold a copy of the Codex sign-in: once no CLI is running any more, you can delete it.
 
 ### Both together
 
@@ -261,7 +275,7 @@ Real environment variables always win over `.env`. Put values with spaces, `#` o
 | `AI_SUB_PROVIDER` | empty | `agy`, `claude` or `codex` next to an API key. The switch in Settings wins over it. |
 | `AI_SUB_MODEL`, `AI_SUB_PLAN_MODEL`, `AI_SUB_SCOUT_MODEL`, `AI_SUB_MODELS`, `AI_SUB_EFFORT`, `AI_SUB_CUSTOM_EFFORTS` | per CLI | The same, for the subscription CLI. |
 | `AI_MODE` | `api` | With both set up: `api` or `subscription`, until you choose in Settings or it has run on a subscription. |
-| `AGY_BIN`, `CLAUDE_BIN`, `CODEX_BIN` | `agy`, `claude`, `codex` | The command, or its full path. |
+| `AGY_BIN`, `CLAUDE_BIN`, `CODEX_BIN` | `agy`, `claude`, `codex` | The command, or its full path. On Windows the full path of the `.exe` file or of the Node script. |
 | `AGY_QUOTA_RESERVE` | `0.03` | For agy: the share of the plan's limit to leave alone. `0` leaves nothing. |
 | `AGY_REQUIRE_TIER` | empty | For agy: run only on a plan whose name contains this. |
 | `CLAUDE_EFFORT` | `high` | For claude: `default`, `low`, `medium`, `high`, `xhigh` or `max`. Not used for haiku. |
@@ -277,7 +291,7 @@ Real environment variables always win over `.env`. Put values with spaces, `#` o
 | `APP_URL` | empty | The full address behind an HTTPS proxy. |
 | `TRUST_PROXY` | `0` | `xff` or `cloudflare` for a proxy on this machine. |
 | `CRON_SECRET`, `AUTO_SCOUT_DAYS` | empty, `30` | Automatic searches. |
-| `DATA_DIR` | `./data` | Where the database lives. |
+| `DATA_DIR` | `./data` | Where the database lives. A relative path counts from the folder you start Gift Scout in. |
 
 Mother's Day and Father's Day follow the US dates (second Sunday of May, third Sunday of June). If yours fall on other days, add them as "Something else".
 
@@ -296,13 +310,14 @@ Mother's Day and Father's Day follow the US dates (second Sunday of May, third S
 npm test
 ```
 
-Runs on Node's built-in test runner with made-up shops and AI answers: no key, no subscription, no network, no cost.
+Runs on Node's built-in test runner with made-up shops and AI answers: no key, no subscription, no network, no cost. GitHub runs it on Linux, macOS and Windows for every push to `main` (`.github/workflows/ci.yml`).
 
 | File | Holds |
 |---|---|
 | `src/privacy.mjs` | What may leave the app |
 | `src/ai.mjs`, `src/validate.mjs`, `src/pricing.mjs` | Settings, API providers, answer checks, spend limit |
-| `src/cli-providers.mjs`, `src/cli-exec.mjs`, `src/agy-gate.mjs` | Subscription CLIs: sign-in checks, no tools, clean-up |
+| `src/cli-providers.mjs`, `src/agy-gate.mjs` | Subscription CLIs: sign-in checks, no tools |
+| `src/cli-exec.mjs`, `src/windows-jobs.mjs`, `src/paths.mjs` | Finding, starting and ending them on each system, and clean-up |
 | `src/research.mjs`, `src/profiler.mjs` | The search and the chat, with their prompts |
 | `src/shop.mjs` | Opening and reading shop pages safely |
 | `src/ideas.mjs` | Clues, gifts, budgets, undo |

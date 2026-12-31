@@ -292,7 +292,7 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
 }
 
 function main() {
-  process.umask(0o077);
+  if (process.platform !== 'win32') process.umask(0o077); // on Windows, who may read a file is up to the folder it is in
   const stop = (why) => { console.error(`Gift Scout did not start.\n${why}`); process.exit(1); };
   let config, db;
   try { loadDotEnv(ENV_FILE); config = readConfig(); } catch (e) { stop(e instanceof ConfigError ? e.message : `The .env file could not be read (${e.message}).`); }
@@ -310,6 +310,6 @@ function main() {
     const { label, planModel, scoutModel, error } = ai.status;
     console.log(ai.ready ? `AI: ${label}, ${planModel} and ${scoutModel}` : error || 'AI is off. Everything else works. See the README to add a key.');
   });
-  for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => process.exit(0)); // SQLite in WAL mode needs no goodbye; a cut-off search is marked at the next start
+  for (const s of ['SIGTERM', 'SIGINT', ...(process.platform === 'win32' ? [] : ['SIGHUP'])]) process.on(s, () => process.exit(0)); // SQLite in WAL mode needs no goodbye; a cut-off search is marked at the next start
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

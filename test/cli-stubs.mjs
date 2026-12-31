@@ -1,14 +1,44 @@
-// Stand-ins for agy, claude and codex: small Node programs written into a temp folder. No real CLI, account or network is involved.
-import { chmodSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+// Stand-ins for agy, claude and codex: small Node programs written into a temp folder. No real CLI, account or network is involved. And what the tests need from the
+// system they run on, which is Linux, macOS or Windows.
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+export const WINDOWS = process.platform === 'win32';
+/** Can links to files be made here? Windows leaves that to some users only. */
+export const LINKS = !WINDOWS || (() => { const dir = mkdtempSync(join(tmpdir(), 'gift-scout-')); try { symlinkSync(process.execPath, join(dir, 'x')); return true; } catch { return false; } finally { rmSync(dir, { recursive: true, force: true }); } })();
+/** For limits on time: starting a program takes longer elsewhere, on the machines that test this most of all. */
+export const SLOW = process.platform === 'linux' ? 1 : 5;
+/** The mode of a file that only we can read. Windows has no such bits, and always says this. */
+export const PRIVATE = WINDOWS ? 0o666 : 0o600;
+/** The variables a program needs to start at all here. */
+export const SYSTEM = WINDOWS ? Object.fromEntries(['PATH', 'SystemRoot', 'TEMP', 'TMP'].map((k) => [k, process.env[k]])) : { PATH: process.env.PATH };
+/** Runs a hook the way agy does: from the folder its hooks.json is in, on Windows with whatever quotes Node puts in. */
+export function runHook(command, input, cwd) {
+  const [shell, flag] = WINDOWS ? [`${process.env.SystemRoot}\\System32\\cmd.exe`, '/c'] : ['/bin/sh', '-c'];
+  return execFileSync(shell, [flag, command], { cwd, input, encoding: 'utf8', windowsHide: true });
+}
+/** When Windows made a process, as .NET reads it: the other way to the number that the job objects go by. */
+export const startOf = (pid) => execFileSync(`${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`, ['-NoProfile', '-NonInteractive', '-InputFormat', 'None', '-Command', `[Diagnostics.Process]::GetProcessById(${Number(pid)}).StartTime.ToFileTimeUtc()`], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', windowsHide: true }).trim();
+/** Does it still run? One that is over and only waits to be counted (Linux) does not. */
+export function alive(pid) {
+  try { process.kill(pid, 0); } catch { return false; }
+  return process.platform !== 'linux' || !/^State:\s+Z/m.test((() => { try { return readFileSync(`/proc/${pid}/status`, 'utf8'); } catch { return 'State: Z'; } })());
+}
+/** What npm writes on Windows for a Node program, word for word (cmd-shim 8). script: where that is, seen from the .cmd file. */
+export const npmShim = (script) => ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '', 'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"', '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+  `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${script}" %*`, ''].join('\r\n');
+/** Windows does not read or replace a file at the very moment somebody else has it open. */
+const again = (fn) => { for (let i = 0; ; i++) try { return fn(); } catch (e) { if (i === 200 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); } };
 
 /** Runs inside the stand-in. It writes down how it was called, then plays its part as `play` (set by the test) says. */
 const BODY = (name) => `#!${process.execPath}
 const fs = require('node:fs'), path = require('node:path'), me = ${JSON.stringify(name)}, args = process.argv.slice(2);
-const read = () => JSON.parse(fs.readFileSync(path.join(__dirname, 'play.json'), 'utf8')), play = read();
+const again = ${again}, read = () => JSON.parse(again(() => fs.readFileSync(path.join(__dirname, 'play.json'), 'utf8'))), play = read();
 const note = (o) => fs.appendFileSync(path.join(__dirname, 'log.jsonl'), JSON.stringify(o) + '\\n');
 const say = (o) => process.stdout.write((typeof o === 'string' ? o : JSON.stringify(o)) + '\\n');
-const files = {}; for (const f of fs.readdirSync('.', { recursive: true, withFileTypes: true })) if (f.isFile()) { const p = path.join(f.parentPath, f.name); files[path.relative('.', p)] = { text: fs.readFileSync(p, 'latin1'), mode: fs.statSync(p).mode & 0o777 }; }
+const files = {}; for (const f of fs.readdirSync('.', { recursive: true, withFileTypes: true })) if (f.isFile() && !f.name.startsWith('.owner')) { const p = path.join(f.parentPath, f.name); files[path.relative('.', p).replaceAll('\\\\', '/')] = { text: fs.readFileSync(p, 'latin1'), mode: fs.statSync(p).mode & 0o777 }; }
 const about = { args, env: process.env, cwd: process.cwd(), files }, stay = () => setInterval(() => {}, 1000);
 /** play.answers: [how the system prompt starts, the answer]. play.wait holds the answer back until it is played away. */
 const answerTo = async (system) => { while (read().wait) await new Promise((r) => setTimeout(r, 5)); return play.answers.find(([start]) => system.startsWith(start))[1]; };
@@ -60,11 +90,14 @@ const SIGNED_IN = {
   claude: { auth: { loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'pro', email: 'someone@example.com' } },
   codex: { auth: 'Logged in using ChatGPT', features: ['apps', 'hooks', 'plugins', 'shell_tool', 'view_image'].map((f) => `${f.padEnd(40)} stable             true\n`).join('') },
 };
-/** { bin, play(o), log(), runs(), probes(), checks(), got() }: play changes what the next run does, the others list what was seen so far. */
+/**
+ * { bin, play(o), log(), runs(), probes(), checks(), got() }: play changes what the next run does, the others list what was seen so far.
+ * bin gets there the way a real one does: a script that starts itself, or on Windows npm's .cmd file next to a script.
+ */
 export function stub(dir, name, first = {}) {
-  const at = (f) => join(dir, f), bin = at(name); let now = { help: HELP[name], ...SIGNED_IN[name] };
-  writeFileSync(bin, BODY(name), { mode: 0o755 });
-  const play = (o) => { now = { ...now, ...o }; writeFileSync(at('play.new'), JSON.stringify(now)); renameSync(at('play.new'), at('play.json')); }; play(first);
+  const at = (f) => join(dir, f), bin = at(WINDOWS ? `${name}.cmd` : name); let now = { help: HELP[name], ...SIGNED_IN[name] };
+  if (WINDOWS) { writeFileSync(at(`${name}.cjs`), BODY(name)); writeFileSync(bin, npmShim(`${name}.cjs`)); } else writeFileSync(bin, BODY(name), { mode: 0o755 });
+  const play = (o) => { now = { ...now, ...o }; writeFileSync(at('play.new'), JSON.stringify(now)); again(() => renameSync(at('play.new'), at('play.json'))); }; play(first);
   const log = () => (existsSync(at('log.jsonl')) ? readFileSync(at('log.jsonl'), 'utf8').split('\n').slice(0, -1).map((l) => JSON.parse(l)) : []);
   return { bin, play, log, runs: () => log().filter((l) => l.args && !l.check && !l.probe), probes: () => log().filter((l) => l.probe), checks: () => log().filter((l) => l.check), got: () => log().filter((l) => l.got).map((l) => l.got) };
 }

@@ -76,11 +76,13 @@ ALTER TABLE run ADD COLUMN route_json TEXT NOT NULL DEFAULT '';
 `];
 
 export const dbFile = (dataDir) => join(dataDir, 'gift-scout.db');
+/** Nobody else may read it. On Windows that is up to the folder it is in. */
+const onlyMine = (file) => { if (process.platform !== 'win32') chmodSync(file, 0o600); };
 
 export function openDb(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(file);
-  if (file !== ':memory:') chmodSync(file, 0o600);
+  if (file !== ':memory:') onlyMine(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   // The version is read inside the write lock, so two copies starting together cannot both create the tables.
   tx(db, () => {
@@ -114,7 +116,7 @@ export function snapshot(db, dataDir, day) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   rmSync(part, { force: true });
   db.prepare('VACUUM INTO ?').run(part);
-  chmodSync(part, 0o600);
+  onlyMine(part);
   renameSync(part, file); // the earlier copy of today stays until the new one is complete
   for (const f of readdirSync(dir).filter((f) => /^gift-scout-\d{4}-\d\d-\d\d\.db$/.test(f)).sort().slice(0, -14)) rmSync(join(dir, f));
 }

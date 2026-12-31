@@ -1,5 +1,6 @@
 // The settings, read once at startup. Anything unsafe or unreadable stops the server here, with what to change.
 import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_TZ } from './dates.mjs';
 import { readAiConfig } from './ai.mjs';
@@ -30,7 +31,8 @@ export function loadDotEnv(file, env = process.env) {
   for (const [k, value] of Object.entries(parseDotEnv(readFileSync(file, 'utf8')))) if (!Object.hasOwn(env, k)) Object.defineProperty(env, k, { value, enumerable: true, writable: true, configurable: true });
 }
 export const ENV_FILE = fileURLToPath(new URL('../.env', import.meta.url));
-export const dataDirOf = (env = process.env) => (env.DATA_DIR ?? '').trim() || fileURLToPath(new URL('../data/', import.meta.url));
+/** Always a full path. A relative one counts from the folder Gift Scout is started in. */
+export const dataDirOf = (env = process.env) => resolve((env.DATA_DIR ?? '').trim() || fileURLToPath(new URL('../data/', import.meta.url)));
 
 const LOOPBACK = ['127.0.0.1', 'localhost', '::1'], WILDCARD = ['0.0.0.0', '::'];
 const inUrl = (host) => (host.includes(':') ? `[${host}]` : host);

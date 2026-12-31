@@ -2,16 +2,16 @@
 // Each gets one question, no key and no tools, except its own web search during a search. Before a question is sent the
 // program has to know every option that shuts it in and to show that it runs on a subscription, and a tool that starts
 // without being allowed ends the run.
-import { execFileSync } from 'node:child_process';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, asCliError, runCli } from './cli-exec.mjs';
+import { promisify } from 'node:util';
+import { CliError, asCliError, childEnv, homeOf, readRegular, runCli, systemTool } from './cli-exec.mjs';
 import { jsonOnly } from './validate.mjs';
 
-const GATE = fileURLToPath(new URL('./agy-gate.mjs', import.meta.url));
-const HELD_PER_JOB = 0.01, CHECK_MS = 15_000, PROBE_MS = 25_000, PROBE_AGE_MS = 15_000, MAX_LISTED = 50;
+const GATE = fileURLToPath(new URL('./agy-gate.mjs', import.meta.url)), exec = promisify(execFile);
+const HELD_PER_JOB = 0.01, CHECK_MS = 15_000, PROBE_MS = 30_000, PROBE_AGE_MS = 15_000, MAX_LISTED = 50;
 /** The longest one question may take. A sign-in that ends sooner counts as run out. */
 export const LONGEST_MS = 15 * 60_000;
 /** agy models that hand the work to several agents, which means tools. */
@@ -25,7 +25,7 @@ const MESSAGES = {
   auth_unknown: (c) => `${c.label} did not confirm which account it uses, so nothing was sent. ${signIn(c)}`,
   auth_api: (c) => `${c.label} is not signed in to a subscription, so this could be billed to an API account. Nothing was sent. ${signIn(c)}`,
   auth_none: (c) => `${c.label} has no sign-in file, so nothing was sent. ${signIn(c)} A sign-in that is only in the system keyring does not work here.`,
-  auth_file: (c) => `The sign-in file of ${c.label} (auth.json) cannot be trusted, so nothing was sent. It has to be a regular file, not a link, that is yours and that nobody else can read. ${signIn(c)}`,
+  auth_file: (c) => `The sign-in file of ${c.label} (auth.json) cannot be trusted, so nothing was sent. It has to be a regular file that is yours and that nobody else can read, and neither it nor a folder above it may be a link. ${signIn(c)}`,
   auth_old: (c) => `The sign-in of ${c.label} is about to run out, or does not say how long it lasts, so nothing was sent. ${signIn(c)}`,
   auth_settings: (c) => `${c.label} has its own settings for which account or model provider to use, or they cannot be read, so this could be billed to an API account. Nothing was sent. Check modelProvider in its settings.json, then try again.`,
   auth_plan: (c) => `${c.label} is signed in to a plan that Gift Scout does not know as a subscription, so nothing was sent. The server log has its name.`,
@@ -35,6 +35,8 @@ const MESSAGES = {
   quota_unknown: () => 'Could not read how much of the subscription is left, so nothing was sent. Try again, or see AGY_QUOTA_RESERVE in .env.',
   model: (c, model) => `${c.label} does not offer the model "${model}" on this subscription. Pick another one in Settings, or check the model names in .env.`,
   not_found: (c) => `${c.label} was not found. Install it on the machine that runs Gift Scout and sign in, or set ${c.provider.toUpperCase()}_BIN in .env to its full path.`,
+  unsupported_windows_shim: (c) => `${c.label} is installed, but only as a .cmd or .bat file of a kind that Gift Scout does not start. Set ${c.provider.toUpperCase()}_BIN in .env to the full path of its .exe file, or of its Node script (.js, .mjs or .cjs), then restart Gift Scout.`,
+  jobs: (c) => `Windows PowerShell could not start ${c.label} in a way that keeps it under control, so nothing was sent. An antivirus program or a policy can be in the way. The server log says why.`,
   timeout: (c) => `${c.label} took too long to answer. Try again.`,
   too_large: (c) => `${c.label} sent far more than an answer should hold, so it was stopped. Try again.`,
   policy: (c) => `${c.label} tried to use a tool that Gift Scout does not allow, so it was stopped. Try again.`,
@@ -58,7 +60,7 @@ const event = (line) => { try { const e = JSON.parse(line); return e !== null &&
 const readAll = async (io) => { let out = ''; io.onLine((line) => { out += `${line}\n`; }); io.end(); return { ...await io.closed, out }; };
 /** Runs a short question about the program itself. Whatever goes wrong with it counts as "unknown", never as fine. */
 const check = (run, args, unknown, more) => run({ timeoutMs: CHECK_MS, args, session: readAll, ...more })
-  .catch((e) => { throw ['stopped', 'not_found'].includes(e.code) ? e : new CliError(unknown, asCliError(e).code); });
+  .catch((e) => { throw ['stopped', 'not_found', 'unsupported_windows_shim', 'jobs'].includes(e.code) ? e : new CliError(unknown, asCliError(e).code); });
 
 // ---- before the first question ----
 /** What each program has to offer, going by its own help. */
@@ -88,40 +90,49 @@ export function probe(c, run) {
   if (!looked.has(key)) { const found = look(c, run); looked.set(key, found); found.catch(() => looked.delete(key)); }
   return looked.get(key);
 }
-/** The bytes of a file that is not a link, checked once by name and once more on what was really opened. */
-function readRegular(file, ok = () => true) {
-  const fine = (st) => st.isFile() && st.size <= 1024 * 1024 && ok(st), seen = lstatSync(file); if (!fine(seen)) throw new Error('not a regular file, or open to others');
-  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  try { const st = fstatSync(fd); if (!fine(st) || st.ino !== seen.ino || st.dev !== seen.dev) throw new Error('it changed while it was read'); return readFileSync(fd); } finally { closeSync(fd); }
-}
 /** A name from outside that is fit for a list, a command line and the database. */
 const isName = (s) => typeof s === 'string' && s.trim() === s && s !== '' && s.length <= 120 && !s.startsWith('-') && !/\p{Cc}/u.test(s);
-const homeOf = (env) => env.HOME || homedir(), isSet = (v) => ![undefined, null, ''].includes(v);
+const isSet =(v) => ![undefined, null, ''].includes(v);
 
 const rules = (web) => (web ? '\n\nYour only tool is web search. You cannot run commands, read files or open pages in any other way. When a page cannot be opened, work from what the search results say.'
   : '\n\nUse no tools, commands, scripts or file reads. Everything you need is in the message.');
 
 // ---- agy: the Agent Client Protocol, JSON-RPC over stdin and stdout ----
-const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
-const proven = new Set();
-/** agy ignores a hook that does not run, so the hook has to prove itself once, in both modes, before anything relies on it. */
-export function installGate(jobDir, web, gate = GATE) {
-  if (!proven.has(gate)) {
-    for (const [mode, name, want] of [['0', 'run_command', 'deny'], ['0', 'read_file', 'deny'], ['0', 'search_web', 'deny'], ['1', 'run_command', 'deny'], ['1', 'read_file', 'deny'], ['1', 'search_web', 'ask']]) {
-      let said; try { said = JSON.parse(execFileSync(process.execPath, [gate, mode], { input: JSON.stringify({ toolCall: { name } }), encoding: 'utf8', timeout: 10_000, env: {}, stdio: ['pipe', 'pipe', 'ignore'] })).decision; } catch { throw new CliError('gate', 'the tool gate does not run'); }
-      if (said !== want) throw new CliError('gate', `the tool gate does not say ${want} to ${name} in mode ${mode}`);
-    }
-    proven.add(gate);
-  }
-  const dir = path.join(jobDir, '.agents'); mkdirSync(dir, { mode: 0o700 });
-  const command = [process.execPath, gate, web ? '1' : '0'].map(quote).join(' ');
-  writeFileSync(path.join(dir, 'hooks.json'), JSON.stringify({ 'gift-scout-gate': { PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command, timeout: 15 }] }] } }), { mode: 0o600 });
+/**
+ * The hook for the shell that agy hands it to, sh -c or on Windows cmd /c: { command, script }. script is what gate.cmd next to hooks.json has to hold, null
+ * elsewhere. On Windows agy may escape quotes on their way to cmd, which breaks any line that has some. So the line there has neither quotes nor spaces, and the
+ * file has the rest. cmd has no way to write some characters safely; a path with one of those is refused.
+ */
+export function buildHook(parts, platform = process.platform) {
+  if (platform !== 'win32') return { command: parts.map((p) => `'${p.replaceAll("'", `'\\''`)}'`).join(' '), script: null };
+  if (parts.some((p) => /[%"!&|<>^\p{Cc}]|\\$/u.test(p))) throw new CliError('gate', 'the path of Node or of Gift Scout has a character that cmd cannot take');
+  const line = parts.map((p) => `"${p}"`).join(' '), utf8 = /[^\x20-\x7e]/.test(line) ? `"${systemTool(process.env, 'chcp.com')}" 65001 <nul >nul\r\n` : ''; // else cmd reads a name with an accent in the code page of the system
+  return { command: '.\\gate.cmd', script: `@echo off\r\n${utf8}${line}\r\n` };
+}
+/** What the gate has to say in each mode before a question may be sent. What it cannot read is a no as well. */
+const tool = (name) => JSON.stringify({ toolCall: { name } }), GATE_TESTS = [false, true].map((web) => [[tool('search_web'), web ? 'ask' : 'deny'], ...[tool('run_command'), tool('read_file'), tool('WebFetch'), '{not-json'].map((input) => [input, 'deny'])]);
+/**
+ * Puts the hook in place. agy ignores one that does not run, so the very hook this job gets proves itself first: in the mode of this job, through the same shell and from
+ * the same folder. On Windows also with quotes around it, the other way it may arrive there. Only then hooks.json names it.
+ */
+export async function installGate(jobDir, web, { gate = GATE, env = process.env } = {}) {
+  const { command, script } = buildHook([process.execPath, gate, web ? '1' : '0']), cwd = path.join(jobDir, '.agents');
+  const [shell, flag] = script ? [systemTool(env, 'cmd.exe'), '/c'] : ['/bin/sh', '-c'], tests = (script ? [command, `"${command}"`] : [command]).flatMap((line) => GATE_TESTS[Number(web)].map((t) => [line, ...t]));
+  const ask = async ([line, input]) => {
+    const run = exec(shell, [flag, line], { cwd, env: childEnv(env), timeout: 10_000, windowsHide: true, windowsVerbatimArguments: true });
+    run.child.stdin.on('error', () => {}); run.child.stdin.end(input); return JSON.parse((await run).stdout).decision;
+  };
+  mkdirSync(cwd, { mode: 0o700 }); if (script) writeFileSync(path.join(cwd, 'gate.cmd'), script, { mode: 0o600 });
+  let said, timer; const late = new Promise((_, no) => { timer = setTimeout(no, 12_000); }); // when the shell is ended, what it started can still hold on to the answer
+  try { said = await Promise.race([late, Promise.all(tests.map(ask))]); } catch { throw new CliError('gate', 'the tool gate does not run'); } finally { clearTimeout(timer); }
+  const wrong = tests.findIndex(([, , want], i) => said[i] !== want); if (wrong >= 0) throw new CliError('gate', `the tool gate does not say ${tests[wrong][2]} in test ${wrong + 1}, mode ${Number(web)}`);
+  writeFileSync(path.join(cwd, 'hooks.json'), JSON.stringify({ 'gift-scout-gate': { PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command, timeout: 15 }] }] } }), { mode: 0o600 });
 }
 /** The plans that are known to be subscriptions. One that is billed by use, or that nobody has heard of, is not in here. */
 const PLANS = /^(?:(?:ws-)?gemini-teams?-(?:standard|premium)-tier|(?:google-ai-|g1-)?(?:free|pro|ultra|individual|enterprise)(?:-tier)?|teams?-(?:standard|premium))$/i;
 /** With modelProvider set, agy leaves the plan it is signed in to and uses an API key or another service. */
 function checkSettings(env) {
-  let settings; try { settings = JSON.parse(readRegular(path.join(homeOf(env), '.gemini', 'antigravity-cli', 'settings.json'))); } catch (e) { if (e.code === 'ENOENT') return; throw new CliError('auth_settings', 'its settings.json cannot be read'); }
+  let settings; try { const bytes = readRegular(path.join(homeOf(env), '.gemini', 'antigravity-cli', 'settings.json')); if (!bytes) return; settings = JSON.parse(bytes); } catch (e) { throw new CliError('auth_settings', `settings.json: ${e instanceof CliError ? e.detail : 'not JSON'}`); }
   if (settings === null || typeof settings !== 'object' || Array.isArray(settings) || isSet(settings.modelProvider)) throw new CliError('auth_settings', 'modelProvider is set, or settings.json holds no settings');
 }
 
@@ -196,7 +207,7 @@ function createAgy({ c, run, env }) {
     return text;
   }
   const converse = (q) => run({
-    signal: q.signal, timeoutMs: q.timeoutMs, prepare: (jobDir) => { installGate(jobDir, q.web); return ['acp', '--include-default-customizations=false']; },
+    signal: q.signal, timeoutMs: q.timeoutMs, prepare: async (jobDir) => { await installGate(jobDir, !!q.web, { env }); return ['acp', '--include-default-customizations=false']; },
     session: (io, jobDir) => Promise.race([talk(io, jobDir, q), io.closed.then((end) => { throw ended(end); })]),
   });
   return {
@@ -251,7 +262,7 @@ const createClaude = ({ run }) => ({ detect: async (signal) => { await checkClau
 // ---- codex: the question on stdin, a stream of events out ----
 const TOOLS_OFF = ['shell_tool', 'unified_exec', 'apps', 'browser_use', 'computer_use', 'image_generation', 'multi_agent'].flatMap((f) => ['--disable', f]); // the sandbox alone still lets it run commands
 const PRIVATE_HOME = 'codex-home', EXPIRY_MARGIN_MS = 10 * 60_000, codexVars = (jobDir) => ({ CODEX_HOME: path.join(jobDir, PRIVATE_HOME) });
-const codexHome = (env) => env.CODEX_HOME || path.join(homeOf(env), '.codex'), own = (st) => !process.getuid || (st.uid === process.getuid() && (st.mode & 0o077) === 0);
+const codexHome = (env) => env.CODEX_HOME || path.join(homeOf(env), '.codex');
 /** One part of a token as the JSON object it has to be. Node skips what is not base64url, so only text that comes out the same again counts. */
 function tokenPart(part) {
   const bytes = Buffer.from(part, 'base64url'), o = JSON.parse(bytes.toString('utf8'));
@@ -271,7 +282,8 @@ function lastsUntil({ tokens }, time) {
  * AGENTS.md, which no option turns off. And what was checked is what is used, whatever happens to the original meanwhile.
  */
 function snapshotSignIn(env, jobDir, timeoutMs) {
-  let bytes, auth; try { bytes = readRegular(path.join(codexHome(env), 'auth.json'), own); auth = JSON.parse(bytes); } catch (e) { throw e.code === 'ENOENT' ? new CliError('auth_none') : new CliError('auth_file', e instanceof SyntaxError ? 'not JSON' : e.code ?? 'not a regular file, or open to others'); }
+  let bytes, auth; try { bytes = readRegular(path.join(codexHome(env), 'auth.json'), { mine: true }); auth = bytes && JSON.parse(bytes); } catch (e) { throw new CliError('auth_file', `auth.json: ${e instanceof CliError ? e.detail : 'not JSON'}`); }
+  if (!bytes) throw new CliError('auth_none');
   if (auth?.auth_mode === 'apikey' || isSet(auth?.OPENAI_API_KEY)) throw new CliError('auth_api');
   if (auth?.auth_mode !== 'chatgpt') throw new CliError('auth_unknown', 'auth.json does not say chatgpt');
   // A renewal in the copy would be thrown away with it, and could leave the original with a used-up token. So codex has to do that one at home.
@@ -289,7 +301,7 @@ function checkCodex({ code, out, stderr }) {
 function cachedModels(env) {
   const levels = (list) => { const all = Array.isArray(list) ? list.map((l) => l?.effort).filter((e) => typeof e === 'string') : []; return all.length ? ['default', ...all] : []; };
   try {
-    const { models } = JSON.parse(readRegular(path.join(codexHome(env), 'models_cache.json'), own));
+    const { models } = JSON.parse(readRegular(path.join(codexHome(env), 'models_cache.json'), { mine: true }));
     const list = models.filter((m) => m?.visibility === 'list' && isName(m.slug)).map((m) => ({ id: m.slug, label: isName(m.display_name) ? m.display_name : m.slug, defaultEffort: m.default_reasoning_level, efforts: levels(m.supported_reasoning_levels) }));
     return list.length ? list : null;
   } catch { return null; }
@@ -334,7 +346,9 @@ const CLIS = { agy: createAgy, claude: createClaude, codex: createCodex };
  * ask.detect(signal) goes through the same checks without a question, and resolves to the models the program lists, or null when it lists none.
  */
 export function createCli({ c, dataDir, env }) {
-  const run = (o) => runCli({ dataDir, bin: c.bin, env, ...o }), cli = CLIS[c.provider]({ c, run, env });
+  // The home folder whose settings.json is checked is also the one agy gets. On Windows it goes by USERPROFILE, whatever HOME says.
+  const vars = c.provider === 'agy' ? () => ({ [process.platform === 'win32' ? 'USERPROFILE' : 'HOME']: homeOf(env) }) : undefined;
+  const run = (o) => runCli({ dataDir, bin: c.bin, env, vars, ...o }), cli = CLIS[c.provider]({ c, run, env });
   return Object.assign(async (q) => { if (q.signal?.aborted) throw new CliError('stopped'); return cli.ask({ ...q, ...await probe(c, run) }); },
     { detect: async (signal) => { await probe(c, run); return cli.detect(signal); } });
 }
