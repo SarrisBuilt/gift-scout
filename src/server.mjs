@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { createAi, AiError } from './ai.mjs';
+import { createAi, modelsSetting, AiError } from './ai.mjs';
 import { createAuth, isHttps, refuse, sameSecret, visitor } from './auth.mjs';
 import { calendar } from './calendar.mjs';
 import { cleanDeadJobDirs } from './cli-exec.mjs';
@@ -32,7 +32,7 @@ const modelKey = (kind, mode, provider) => `ai_${kind}_model:${mode}:${provider}
 export function compose({ config, db, fetchImpl, cliEnv, checkLink = realCheck }) {
   const { currency, country } = config;
   const spend = createSpend(db, { budgetUsd: config.monthlyBudgetUsd });
-  const ai = createAi({ config: config.ai, spend, fetchImpl, dataDir: config.dataDir, env: cliEnv, savedMode: () => getSetting(db, 'ai_mode'), savedModel: (...of) => getSetting(db, modelKey(...of)) });
+  const ai = createAi({ config: config.ai, spend, fetchImpl, dataDir: config.dataDir, env: cliEnv, savedRoute: () => getSetting(db, 'ai_route'), savedMode: () => getSetting(db, 'ai_mode'), savedModel: (...of) => getSetting(db, modelKey(...of)) });
   const research = makeResearch(db, { ai, spend, checkLink, currency, country });
   const parts = { config, db, spend, ai, research, ideas: makeIdeas(db, { checkLink, currency, country }), profiler: makeProfiler(db, { ai, currency }), auth: createAuth({ db, password: config.password, passwordHash: config.passwordHash }) };
   return { ...parts, app: createApp(parts) };
@@ -75,6 +75,10 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
   const feedUrl = (req) => `${config.appUrl || `${isHttps(req, config) ? 'https' : 'http'}://${req.headers.host}`}/calendar.ics?token=${secretSetting(db, 'ics_token')}`;
   const IDEA = 'SELECT i.*, p.name person_name, o.kind, o.label, o.archived occasion_archived FROM idea i JOIN person p ON p.id = i.person_id LEFT JOIN occasion o ON o.id = i.occasion_id';
   const runView = (id, extra) => { const r = need(one('SELECT * FROM run WHERE id = ?', id)); return { run: r, p: person(r.person_id), o: occ(r.occasion_id), ideas: all('SELECT i.*, o.archived occasion_archived FROM idea i LEFT JOIN occasion o ON o.id = i.occasion_id WHERE i.run_id = ? ORDER BY i.rank', id), ...extra }; };
+  /** The route a form names, or null. mode alone is what forms sent before there could be several providers of a kind, and counts while it can only mean one. */
+  const routeIn = (f) => ai.route(f.get('route') ?? ai.modes[f.get('mode')]?.key);
+  /** ai_mode is what earlier versions read, so going back to one keeps the choice. */
+  const saveRoute = (r) => { setSetting(db, 'ai_route', r.key); setSetting(db, 'ai_mode', r.mode); };
   /** Back to the page the button was on. */
   function back(req, m, id, fallback) {
     let to = fallback, show = '';
@@ -88,20 +92,21 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
     ['GET', /^\/saved$/, (_, __, q) => P.saved({ ideas: all(`${IDEA} WHERE i.status IN ('love','bought','wrapped') AND p.archived = 0 ORDER BY i.id DESC`), show: q.get('show') ?? '', flash: flash(q) })],
     ['GET', /^\/settings$/, (_, __, q, req) => P.settings({ used: spend.used(), feedUrl: feedUrl(req), signOut: auth.required, flash: flash(q) })],
     ['POST', /^\/settings\/ai-mode$/, (_, f) => {
-      const mode = f.get('mode') ?? '';
+      const r = routeIn(f);
       // With only one way set up there is nothing to choose, except when the saved one is gone and the other has to be agreed to.
-      if ((Object.keys(ai.modes).length < 2 && ai.status.state !== 'unavailable') || !Object.hasOwn(ai.modes, mode)) throw new UserError('Pick an AI mode that is set up in .env.');
-      setSetting(db, 'ai_mode', mode); return { to: '/settings?m=ai_mode' };
+      if ((ai.routes.length < 2 && ai.status.state !== 'unavailable') || !r) throw new UserError('Pick an AI provider that is set up in .env.');
+      tx(db, () => saveRoute(r)); return { to: '/settings?m=ai_mode' };
     }],
-    // mode is the one the page showed, so that a switch made meanwhile does not send these models to the other provider.
+    // route is the one the page showed, so that a switch made meanwhile does not send these models to the other provider.
     ['POST', /^\/settings\/ai$/, (_, f) => {
-      const mode = f.get('mode') ?? ai.status.mode;
-      if (!Object.hasOwn(ai.modes, mode)) throw new UserError('That way of running the AI is not set up in .env.');
-      const { provider, models } = ai.modes[mode], picked = ['plan', 'scout'].filter((kind) => f.has(`${kind}_model`)).map((kind) => [kind, f.get(`${kind}_model`)]);
-      if (!picked.length || !picked.every(([, model]) => models.includes(model))) throw new UserError('Pick a model from the list. AI_MODELS or AI_SUB_MODELS in .env can add more.');
+      const r = f.has('route') || f.has('mode') ? routeIn(f) : ai.route(ai.status.key), kinds = ['plan', 'scout'].filter((kind) => f.has(`${kind}_model`));
+      if (!r) throw new UserError('That way of running the AI is not set up in .env.');
+      const refuse = () => { throw new UserError(`Pick a model from the list. ${modelsSetting(r.provider)} in .env can add more.`); };
+      if (!kinds.length) refuse();
+      try { ai.resolveRoute({ route: r.key, planModel: f.get('plan_model') ?? r.planModel, scoutModel: f.get('scout_model') ?? r.scoutModel }); } catch { refuse(); }
       // Models picked for the only way there is are a choice for that way too, so what .env gets later cannot move them to another bill. Not while the AI is paused: that takes a choice of its own.
-      const only = Object.keys(ai.modes).length === 1 && ai.status.mode === mode;
-      tx(db, () => { for (const [kind, model] of picked) setSetting(db, modelKey(kind, mode, provider), model); if (only) setSetting(db, 'ai_mode', mode); });
+      const only = ai.routes.length === 1 && ai.status.key === r.key;
+      tx(db, () => { for (const kind of kinds) setSetting(db, modelKey(kind, r.mode, r.provider), f.get(`${kind}_model`)); if (only) saveRoute(r); });
       return { to: '/settings?m=ai_models' };
     }],
     ['POST', /^\/settings\/calendar-token$/, () => { rotateIcsToken(db); return { to: '/settings?m=token' }; }],
@@ -164,11 +169,11 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
     ['POST', /^\/past\/(\d+)\/(archive|restore)$/, ([id, w]) => { const g = need(one('SELECT * FROM past_gift WHERE id = ?', id)); run('UPDATE past_gift SET archived = ? WHERE id = ?', Number(w === 'archive'), id); return { to: `/person/${g.person_id}?m=${w === 'archive' ? 'removed' : 'restored'}#past` }; }],
 
     ['GET', /^\/search\/(\d+)$/, ([id], _, q) => {
-      const { o, p } = active(id), like = q.get('like') ?? '', { models, planModel, scoutModel } = ai.status, model = (k, now) => (models.includes(q.get(k)) ? q.get(k) : now);
+      const { o, p } = active(id), like = q.get('like') ?? '', route = ai.route(q.get('route')) ?? ai.status, model = (k, now) => (route.models.includes(q.get(k)) ? q.get(k) : now);
       const choice = { vibe: vibeOf(q), tier: tierOf(q), steer: t(q, 'steer', 400) || (/^\d{1,15}$/.test(like) ? research.likeSteer(p.id, Number(like)) : '') };
-      return P.search({ p, o, ...choice, planModel: model('plan_model', planModel), scoutModel: model('scout_model', scoutModel), exact: q.has('exact'), when: nextDate(o, p.birthday), payload: research.preview(p.id, o.id, choice) });
+      return P.search({ p, o, ...choice, route, planModel: model('plan_model', route.planModel), scoutModel: model('scout_model', route.scoutModel), exact: q.has('exact'), when: nextDate(o, p.birthday), payload: research.preview(p.id, o.id, choice) });
     }],
-    ['POST', /^\/search\/(\d+)$/, ([id], f) => { const { o, p } = active(id); if (!ai.ready) return { status: 503, body: P.setup('Find gifts') }; return { to: `/run/${research.start(p.id, o.id, { vibe: vibeOf(f), tier: tierOf(f), steer: t(f, 'steer', 400), pauseAfterPlan: f.get('action') === 'plan', planModel: f.get('plan_model'), scoutModel: f.get('scout_model') })}` }; }],
+    ['POST', /^\/search\/(\d+)$/, ([id], f) => { const { o, p } = active(id); if (!ai.ready) return { status: 503, body: P.setup('Find gifts') }; return { to: `/run/${research.start(p.id, o.id, { vibe: vibeOf(f), tier: tierOf(f), steer: t(f, 'steer', 400), pauseAfterPlan: f.get('action') === 'plan', route: f.get('route'), planModel: f.get('plan_model'), scoutModel: f.get('scout_model') })}` }; }],
     ['GET', /^\/run\/(\d+)$/, ([id], _, q) => P.run(runView(id, { flash: flash(q) }))],
     ['GET', /^\/api\/run\/(\d+)$/, ([id]) => ({ json: P.runStatus(need(one('SELECT * FROM run WHERE id = ?', id)), one('SELECT count(*) n FROM idea WHERE run_id = ?', id).n) })],
     ['POST', /^\/run\/(\d+)\/scout$/, ([id], f) => {

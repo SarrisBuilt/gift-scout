@@ -149,7 +149,7 @@ test('the hash command: its line works in .env, and it never takes a password as
 
 test('the server starts for real, keeps its data private, and the calendar command rotates the link', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'gift-scout-')), root = fileURLToPath(new URL('..', import.meta.url)), port = 20_000 + Math.floor(Math.random() * 12_000); // below the ports Linux gives to outgoing connections, which refuse a listener for a while
-  const env = { PATH: process.env.PATH, DATA_DIR: dir, HOST: '127.0.0.1', PORT: String(port), GEMINI_API_KEY: '', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', AI_BASE_URL: '', AI_PROVIDER: '', APP_PASSWORD: '', APP_PASSWORD_HASH: '', CLAUDE_CLI_ENABLED: '', AI_SUB_PROVIDER: '', AI_MODE: '', ALLOWED_HOSTS: '', APP_URL: '', TRUST_PROXY: '0' }, left = join(dir, 'tmp', `run-${spawnSync(process.execPath, ['-e', '']).pid}-x`); mkdirSync(left, { recursive: true });
+  const env = { PATH: process.env.PATH, DATA_DIR: dir, HOST: '127.0.0.1', PORT: String(port), GEMINI_API_KEY: '', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', AI_BASE_URL: '', AI_PROVIDER: '', APP_PASSWORD: '', APP_PASSWORD_HASH: '', CLAUDE_CLI_ENABLED: '', AI_SUB_PROVIDER: '', AI_SUB_PROVIDERS: '', AI_API_PROVIDERS: '', AI_DEFAULT_ROUTE: '', AI_MODE: '', ALLOWED_HOSTS: '', APP_URL: '', TRUST_PROXY: '0' }, left = join(dir, 'tmp', `run-${spawnSync(process.execPath, ['-e', '']).pid}-x`); mkdirSync(left, { recursive: true });
   const child = spawn(process.execPath, ['src/server.mjs'], { cwd: root, env });
   try {
     let out = ''; for await (const c of child.stdout) { out += c; if (/AI is off/.test(out)) break; }

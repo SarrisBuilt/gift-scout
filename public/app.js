@@ -19,6 +19,19 @@ document.addEventListener('DOMContentLoaded', () => {
     who.addEventListener('change', fit); fit();
   }
 
+  // Another provider for this search: its models at once, instead of the button that loads the page again.
+  const box = document.querySelector('[data-routes]'), route = box?.querySelector('[data-route-select]');
+  if (route) {
+    const routes = JSON.parse(box.dataset.routes); let shown = [...route.options].find((o) => o.defaultSelected)?.value;
+    const fit = () => {
+      const r = routes.find((x) => x.key === route.value); if (!r || r.key === shown) return;
+      for (const [name, now] of [['plan_model', r.planModel], ['scout_model', r.scoutModel]]) box.querySelector(`select[name="${name}"]`).replaceChildren(...r.models.map((m) => new Option(m, m, m === now, m === now)));
+      shown = r.key;
+    };
+    box.querySelector('[data-route-load]').hidden = true;
+    route.addEventListener('change', fit); addEventListener('pageshow', fit); // going back to this page, the browser puts the provider back but not the models that go with it
+  }
+
   document.querySelector('[data-copy]')?.addEventListener('focus', (e) => e.target.select());
 
   // Reading a shop page can take a while: say so, and take the button away so it is not sent twice.

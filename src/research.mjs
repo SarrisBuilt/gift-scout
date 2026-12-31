@@ -281,14 +281,14 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
   }
 
   const modelsOf = (route) => [...new Set([route.planModel, route.scoutModel])].join(', ');
-  /** planModel and scoutModel: for this search only, instead of the ones from Settings. pauseAfterPlan: stop at the angles until resume(). */
-  function start(personId, occasionId, { vibe = 'balanced', tier = 'any', steer = '', pauseAfterPlan = false, planModel, scoutModel } = {}) {
-    const s = ai.status;
-    if (!ai.ready) throw new AiError(s.error || NOT_CONFIGURED, 'not_configured');
-    for (const m of [planModel, scoutModel]) if (m && !s.models.includes(m)) throw new UserError('Pick a model from the list. The AI mode or its models may have changed since that page was opened.');
+  /** route (a key such as subscription:agy), planModel and scoutModel: for this search only, instead of the ones from Settings. pauseAfterPlan: stop at the angles until resume(). */
+  function start(personId, occasionId, { vibe = 'balanced', tier = 'any', steer = '', pauseAfterPlan = false, route: asked, planModel, scoutModel } = {}) {
+    if (!ai.ready) throw new AiError(ai.status.error || NOT_CONFIGURED, 'not_configured');
+    const s = asked == null ? ai.status : ai.route(asked); let r;
+    try { r = ai.resolveRoute({ route: s?.key ?? '', planModel: planModel || s?.planModel, scoutModel: scoutModel || s?.scoutModel }); } catch { throw new UserError('Pick a provider from the list, and models that belong to it. What is set up may have changed since that page was opened.'); }
     const open = db.prepare(`SELECT id FROM run WHERE occasion_id = ? AND status IN ${ACTIVE}`).get(occasionId);
     if (open) return open.id;
-    const route = { mode: s.mode, provider: s.provider, planModel: planModel || s.planModel, scoutModel: scoutModel || s.scoutModel, web: s.web };
+    const route = { mode: r.mode, provider: r.provider, planModel: r.planModel, scoutModel: r.scoutModel, web: r.web, endpoint: r.endpoint };
     const { when } = context(personId, occasionId), sent = JSON.stringify(preview(personId, occasionId, { vibe, tier, steer }), null, 1);
     const id = Number(db.prepare('INSERT INTO run (person_id, occasion_id, occasion_date, vibe, tier, steer, outbound_json, pause_after_plan, route_json, provider, model) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
       .run(personId, occasionId, when ?? '', vibe, tier, steer, sent, Number(pauseAfterPlan), JSON.stringify(route), route.provider, modelsOf(route)).lastInsertRowid);
@@ -317,9 +317,8 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
     const shop = safe(i.shop, 80); // a shop known only by its address has nothing left to say
     return `More gifts in the spirit of "${safe(i.title, 160)}"${shop && !/\[\w+\]/.test(shop) ? ` (${shop})` : ''}: similar caliber and feel, different items`;
   }
-  /** What a whole search may cost at most, for deciding whether another one still fits. Nothing on a subscription. */
-  function runEstimate() {
-    const { mode, provider, planModel, scoutModel, web } = ai.status;
+  /** What a whole search on this route may cost at most, for deciding whether another one still fits. Nothing on a subscription. */
+  function runEstimate({ mode, provider, planModel, scoutModel, web }) {
     return mode === 'subscription' ? 0 : ['plan', 'scout', 'scout', 'scout', 'scout', 'pick'].reduce((sum, kind) => sum + estimateUsd({ provider, model: kind === 'scout' ? scoutModel : planModel, chars: 15_000, maxTokens: TOKENS[kind], web: web && kind === 'scout' }, spend.now()), 0);
   }
 
@@ -331,8 +330,10 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
     queueUpcoming(days) {
       const result = { queued: [], skipped_for_budget: 0 };
       if (!ai.ready) return { ...result, note: ai.status.error || NOT_CONFIGURED };
-      const t = today(), each = runEstimate();
-      let room = spend.remaining() - each * db.prepare(`SELECT count(*) n FROM run WHERE status IN ${ACTIVE}`).get().n;
+      const t = today(), each = runEstimate(ai.status);
+      // Each open search at the price of the provider it was started with, which may be another one.
+      const open = db.prepare(`SELECT route_json FROM run WHERE status IN ${ACTIVE}`).all().map((r) => { try { return runEstimate(JSON.parse(r.route_json) ?? ai.status); } catch { return each; } });
+      let room = spend.remaining() - open.reduce((sum, usd) => sum + usd, 0);
       const due = db.prepare('SELECT o.*, p.birthday FROM occasion o JOIN person p ON p.id = o.person_id WHERE o.archived = 0 AND p.archived = 0').all()
         .map((o) => ({ o, when: nextDate(o, o.birthday, t) })).filter(({ when }) => when && daysBetween(t, when) <= days).sort((a, b) => a.when.localeCompare(b.when));
       for (const { o, when } of due) {

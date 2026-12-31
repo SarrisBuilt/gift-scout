@@ -59,11 +59,11 @@ After every change to `.env`, run `docker compose up -d --force-recreate`. A pla
 
 ## Add AI
 
-Use an API key, a subscription CLI, or both. Nothing is turned on until `.env` asks for it.
+Use API keys, subscription CLIs, or both, one or [several at once](#several-at-once). Nothing is turned on until `.env` asks for it.
 
 ### With an API key
 
-Fill in **one** key in `.env` and restart. With more than one, set `AI_PROVIDER` too: Gift Scout refuses to guess which account to bill.
+Fill in **one** key in `.env` and restart. With more than one, set `AI_PROVIDER` too, or list them in `AI_API_PROVIDERS`: Gift Scout refuses to guess which account to bill.
 
 | Provider | Setting | Default model | Web search |
 |---|---|---|---|
@@ -123,9 +123,29 @@ If you take the one you chose out of `.env`, the AI pauses. It does not move to 
 
 `CLAUDE_CLI_ENABLED=1` from earlier versions still works. It means `AI_SUB_PROVIDER=claude`.
 
+### Several at once
+
+List every subscription and every API you want on offer:
+
+```env
+AI_SUB_PROVIDERS=agy,claude,codex
+AI_API_PROVIDERS=gemini,anthropic
+GEMINI_API_KEY=your-key
+ANTHROPIC_API_KEY=your-other-key
+AI_DEFAULT_ROUTE=subscription:claude
+```
+
+- **Settings** shows them all. The one you pick there is used from the next chat turn or search on.
+- **Model for this search** on the search page has a provider list too, for that one search. Settings stay as they are.
+- **Which one it starts with:** `AI_DEFAULT_ROUTE` (`subscription:` or `api:`, then the provider), or just the name in `AI_PROVIDER`. `AI_MODE` is enough when only one of that kind is set up. If none of them decides it, the AI waits until you pick one in Settings.
+- **Models:** each provider has its own settings: `AGY_`, `CLAUDE_`, `CODEX_`, `GEMINI_`, `OPENAI_`, `ANTHROPIC_` or `COMPATIBLE_` (for `AI_BASE_URL`), followed by `MODEL`, `PLAN_MODEL`, `SCOUT_MODEL` or `MODELS`. With two or more subscriptions, `AI_SUB_MODEL` and the like are refused, and with two or more APIs `AI_MODEL` and the like, because a model name belongs to one provider.
+- **Every listed API needs its key.** All of them share the one monthly limit.
+- **Nothing takes over for another one.** A provider that fails, or that you take out of `.env`, ends the question with a message.
+- Settings that contradict each other turn the AI off and say which line to change. `AI_PROVIDER=claude` without `AI_SUB_PROVIDERS` still means that CLI and no API at all.
+
 ### Choosing a model
 
-Settings has one list for planning, choosing and the profile chat, and one for searching. Each provider keeps its own choice. `AI_MODELS` (for an API) and `AI_SUB_MODELS` (for the CLI) add models to the lists, up to 20 in all. **Model for this search** on the search page picks others for one search only.
+Settings has one list for planning, choosing and the profile chat, and one for searching. Each provider keeps its own choice. `AI_MODELS` (for an API) and `AI_SUB_MODELS` (for the CLI) add models to the lists, up to 20 in all. So does the provider's own setting, such as `GEMINI_MODELS`, which also works with several. **Model for this search** on the search page picks others for one search only.
 
 ### What an API key costs
 
