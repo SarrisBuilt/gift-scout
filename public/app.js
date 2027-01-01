@@ -1,13 +1,16 @@
 // Smooths what already works without it. Loaded in the head so the chosen theme is set before anything is drawn.
 const root = document.documentElement;
-const paint = (theme) => { root.dataset.theme = theme; document.querySelector('meta[name=theme-color]')?.setAttribute('content', theme === 'light' ? '#e6e9ee' : '#09090b'); };
+const paint = (theme) => {
+  root.dataset.theme = theme; document.querySelector('meta[name=theme-color]')?.setAttribute('content', theme === 'light' ? '#fcfcfe' : '#0a0a0d');
+  document.querySelector('[data-theme-toggle]')?.setAttribute('aria-label', `Switch to ${theme === 'light' ? 'dark' : 'light'} theme`);
+};
 let saved = null; try { saved = localStorage.getItem('theme'); } catch { /* storage is blocked */ }
 paint(saved === 'light' ? 'light' : 'dark');
 
 document.addEventListener('DOMContentLoaded', () => {
   const toggle = document.querySelector('[data-theme-toggle]');
   if (toggle) {
-    toggle.hidden = false;
+    toggle.hidden = false; paint(root.dataset.theme);
     toggle.addEventListener('click', () => { const next = root.dataset.theme === 'light' ? 'dark' : 'light'; paint(next); try { localStorage.setItem('theme', next); } catch { /* only for this page then */ } });
   }
 
@@ -19,35 +22,39 @@ document.addEventListener('DOMContentLoaded', () => {
     who.addEventListener('change', fit); fit();
   }
 
-  // Provider, model and effort go together: another provider brings its models at once, instead of the button that loads the page again, and another model its efforts.
+  // Provider, model and effort go together: another provider brings its models and who pays for them at once, instead of the button that loads the page again, and another model its efforts.
   for (const box of document.querySelectorAll('[data-routes]')) {
-    const routes = JSON.parse(box.dataset.routes), route = box.querySelector('[data-route-select]'), list = (name) => box.querySelector(`select[name="${name}"]`); let shown = route ? [...route.options].find((o) => o.defaultSelected)?.value : routes[0]?.key;
+    const routes = JSON.parse(box.dataset.routes), levelNames = JSON.parse(box.dataset.levels), route = box.querySelector('[data-route-select]'), list = (name) => box.querySelector(`select[name="${name}"]`), part = (name) => box.querySelector(`[data-route-${name}]`);
+    const owner = box.querySelector('input[name="models_for"]'); let shown = route ? [...route.options].find((o) => o.defaultSelected)?.value : routes[0]?.key;
     const effort = (kind, r, wanted) => {
       const el = list(`${kind}_effort`), m = r.models.find((x) => x.id === list(`${kind}_model`).value), levels = m?.efforts ?? [], now = [wanted, el.value, m?.defaultEffort].find((e) => levels.includes(e));
-      el.replaceChildren(...levels.map((e) => new Option(e, e, e === now, e === now))); el.disabled = !levels.length; el.closest('label').hidden = !levels.length;
+      el.replaceChildren(...levels.map((e) => new Option(levelNames[e] ?? e, e, e === now, e === now))); el.disabled = !levels.length; el.closest('label').hidden = levels.length < 2;
     };
     const fit = () => {
-      const r = route ? routes.find((x) => x.key === route.value) : routes[0]; if (!r) return;
-      const other = r.key !== shown; shown = r.key;
+      const r = route ? routes.find((x) => x.key === route.value) : routes[0]; if (part('save')) part('save').disabled = !r; if (!r) return;
+      const other = r.key !== shown; shown = r.key; if (owner) owner.value = r.key;
+      if (part('note')) part('note').textContent = r.note; if (part('models')) part('models').hidden = false;
       for (const kind of ['plan', 'scout']) {
-        if (other) list(`${kind}_model`).replaceChildren(...r.models.map((m) => new Option(m.label, m.id, m.id === r[`${kind}Model`], m.id === r[`${kind}Model`])));
+        const models = list(`${kind}_model`); models.disabled = false;
+        if (other) models.replaceChildren(...r.models.map((m) => new Option(m.label, m.id, m.id === r[`${kind}Model`], m.id === r[`${kind}Model`])));
         effort(kind, r, other ? r[`${kind}Effort`] : undefined);
       }
     };
-    const load = box.querySelector('[data-route-load]'); if (load) load.hidden = true;
+    part('load')?.remove(); // not just hidden: Enter in a field would still press it
     box.addEventListener('change', fit); fit(); addEventListener('pageshow', fit); // going back to this page, the browser puts the provider back but not the models that go with it
   }
 
   document.querySelector('[data-copy]')?.addEventListener('focus', (e) => e.target.select());
 
-  // Reading a shop page can take a while: say so, and take the button away so it is not sent twice.
+  // Reading a shop page, or asking a program who is signed in, can take a while: say so, and take the button away so it is not sent twice. A switch has no words of its own to change.
   document.addEventListener('submit', (e) => {
     const { slow } = e.target.dataset, button = e.submitter ?? e.target.querySelector('button');
-    if (!slow || !button) return;
-    setTimeout(() => { button.dataset.label = button.textContent; button.textContent = `${slow}...`; button.disabled = true; });
+    if (slow === undefined || !button) return;
+    const words = button.querySelector('[data-text]') ?? button;
+    setTimeout(() => { button.dataset.label = words.textContent; if (slow) words.textContent = `${slow}...`; button.disabled = true; button.ariaBusy = 'true'; });
   });
   // Back from the browser's cache: the button works again.
-  addEventListener('pageshow', (e) => { if (e.persisted) for (const b of document.querySelectorAll('button[data-label]')) { b.textContent = b.dataset.label; b.disabled = false; } });
+  addEventListener('pageshow', (e) => { if (e.persisted) for (const b of document.querySelectorAll('button[data-label]')) { if (b.dataset.label) (b.querySelector('[data-text]') ?? b).textContent = b.dataset.label; b.disabled = false; b.ariaBusy = null; } });
 
   chat(document.getElementById('chat'));
   watch(document.querySelector('[data-run]'));

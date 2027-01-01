@@ -58,7 +58,7 @@ test('settings: an API and a subscription CLI next to each other', () => {
   }
   assert.deepEqual([readAiConfig({ AI_SUB_PROVIDER: 'codex' }).defaultMode, readAiConfig({ AI_SUB_PROVIDER: 'codex' }).api], ['subscription', null]);
   invalid({ ...KEYS.gemini, ...KEYS.openai, AI_SUB_PROVIDER: 'agy' }, /More than one AI provider/); for (const bad of ['gemini', 'sk-pasted']) invalid({ ...KEYS.gemini, AI_SUB_PROVIDER: bad }, /AI_SUB_PROVIDER in \.env is not a known/);
-  const asks = readAiConfig({ ...KEYS.gemini, AI_MODE: 'subscription' }); assert.deepEqual([asks.state, asks.defaultRoute], ['ready', '']); assert.match(asks.needsSub, /no subscription is turned on/); invalid({ AI_SUB_PROVIDER: 'agy', AI_MODE: 'api' }, /no AI provider key/); invalid({ ...KEYS.gemini, AI_MODE: 'sk-pasted' }, /AI_MODE/); // never silently bills the API key
+  const asks = readAiConfig({ ...KEYS.gemini, AI_MODE: 'subscription' }); assert.deepEqual([asks.state, asks.defaultRoute, asks.apis, asks.keyed, asks.leftOutBy], ['disabled', '', {}, ['gemini'], 'AI_MODE']); assert.match(asks.needsSub, /no subscription is turned on.*in Settings\.$/); const named = readAiConfig({ ...KEYS.gemini, AI_API_PROVIDERS: 'gemini', AI_MODE: 'subscription' }); assert.deepEqual([named.state, named.defaultRoute, Object.keys(named.apis)], ['ready', '', ['gemini']]); assert.match(named.needsSub, /or pick another provider there/); invalid({ AI_SUB_PROVIDER: 'agy', AI_MODE: 'api' }, /no AI provider key/); invalid({ ...KEYS.gemini, AI_MODE: 'sk-pasted' }, /AI_MODE/); // never silently bills the API key
 });
 test('settings: CLAUDE_CLI_ENABLED=1 from earlier versions means what it always did', () => {
   const old = { CLAUDE_CLI_ENABLED: '1' };

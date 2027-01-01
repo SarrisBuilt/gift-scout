@@ -9,7 +9,7 @@ import { addDays, today } from '../src/dates.mjs';
 import { openDb } from '../src/db.mjs';
 import { TIERS } from '../src/research.mjs';
 import { stub } from './cli-stubs.mjs';
-import { fakeFetch, gemini, settled, start, tempDir, until } from './helpers.mjs';
+import { aiForm, fakeFetch, gemini, settled, start, tempDir, until } from './helpers.mjs';
 
 const AI = { GEMINI_API_KEY: 'g-key-123' }, GONE = 'The AI provider or model this search started with is no longer configured. Start a new search.';
 const using = async (options, fn) => { const a = await start(options); try { await fn(a); } finally { a.stop(); } };
@@ -46,9 +46,9 @@ test('a version 1 database is upgraded in place: every row stays, the new column
 
 test('resolveRoute: the whole route as it was, or nothing', () => {
   const at = (env, saved) => createAi({ config: readAiConfig(env), savedMode: () => null }).resolveRoute(saved), route = { mode: 'api', provider: 'gemini', planModel: 'gemini-3.8-flash', scoutModel: 'gemini-3.5-flash-lite' };
-  const r = at(AI, route); assert.deepEqual([r.state, r.mode, r.provider, r.label, r.web, r.planModel, r.scoutModel, r.models.length], ['ready', 'api', 'gemini', 'Google Gemini', true, 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 2]); assert.ok(Object.isFrozen(r) && !JSON.stringify(r).includes('key-123'));
-  assert.equal(at({ ...AI, AI_SUB_PROVIDER: 'codex', AI_MODE: 'subscription' }, route).mode, 'api'); // the other way being the one in use changes nothing
-  for (const [env, saved] of [[{ AI_SUB_PROVIDER: 'codex' }, route], [{ OPENAI_API_KEY: 'o' }, route], [{}, route], [{ ...AI, OPENAI_API_KEY: 'o' }, route], [AI, { ...route, planModel: 'gone' }], [AI, { ...route, scoutModel: undefined }], [AI, { ...route, mode: 'subscription' }], [AI, { ...route, mode: '__proto__' }], [AI, {}], [AI, null]]) assert.throws(() => at(env, saved), { code: 'not_configured', message: GONE }, JSON.stringify([Object.keys(env), saved]));
+  const r = at(AI, route); assert.deepEqual([r.state, r.mode, r.provider, r.label, r.web, r.planModel, r.scoutModel, r.models.length], ['ready', 'api', 'gemini', 'Gemini API', true, 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 2]); assert.ok(Object.isFrozen(r) && !JSON.stringify(r).includes('key-123'));
+  assert.equal(at({ ...AI, AI_API_PROVIDERS: 'gemini', AI_SUB_PROVIDER: 'codex', AI_MODE: 'subscription' }, route).mode, 'api'); // the other way being the one in use changes nothing
+  for (const [env, saved] of [[{ AI_SUB_PROVIDER: 'codex' }, route], [{ OPENAI_API_KEY: 'o' }, route], [{}, route], [{ ...AI, OPENAI_API_KEY: 'o' }, route], [AI, { ...route, planModel: 'gone' }], [AI, { ...route, scoutModel: undefined }], [AI, { ...route, mode: 'subscription' }], [AI, { ...route, mode: '__proto__' }], [AI, {}], [AI, null], [{ ...AI, AI_SUB_PROVIDER: 'codex', AI_MODE: 'subscription' }, route]]) assert.throws(() => at(env, saved), { code: 'not_configured', message: GONE }, JSON.stringify([Object.keys(env), saved]));
 });
 test('a search in review or in the queue stays on the way and the models it was started with', async (t) => {
   for (const [first, other] of [['api', 'subscription'], ['subscription', 'api']]) {
@@ -58,7 +58,7 @@ test('a search in review or in the queue stays on the way and the models it was 
       const one = await plan(a), r = await settled(a.db, one); assert.equal(r.status, 'review', r.error); assert.deepEqual(JSON.parse(r.route_json), { route: sub ? 'subscription:claude' : 'api:gemini', mode: first, provider: sub ? 'claude' : 'gemini', planModel: sub ? 'sonnet' : 'gemini-3.5-flash-lite', planEffort: sub ? 'high' : 'default', scoutModel: sub ? 'sonnet' : 'gemini-3.5-flash-lite', scoutEffort: sub ? 'high' : 'default', web: true, endpoint: sub ? '' : 'https://generativelanguage.googleapis.com' }); assert.deepEqual([r.provider, r.model], sub ? ['claude', 'sonnet'] : ['gemini', 'gemini-3.5-flash-lite']);
       if (sub) cli.play({ wait: true }); const two = idOf(await a.go('/search/2', { action: 'run' })); await until(() => (sub ? cli.runs().length >= 2 : f.calls.length >= 3)); // one is in review, this one keeps the worker busy
       const three = idOf(await a.go('/search/3', { action: 'run' })); assert.equal(run(a, three).status, 'queued'); assert.deepEqual([run(a, three).provider, run(a, three).model], [r.provider, r.model]);
-      await set(other); await a.go('/settings/ai', { mode: first, plan_model: sub ? 'opus' : 'gemini-3.8-flash', scout_model: sub ? 'opus' : 'gemini-3.8-flash' });
+      await a.go('/settings/ai', aiForm(sub ? 'subscription:claude' : 'api:gemini', { plan_model: sub ? 'opus' : 'gemini-3.8-flash', scout_model: sub ? 'opus' : 'gemini-3.8-flash' })); await set(other);
       assert.equal((await a.go(`/run/${one}/scout`, form(angle(1), angle(2)))).s, 303); assert.equal(run(a, one).status, 'queued_scout'); cli.play({ wait: false }); g.open();
       for (const id of [two, three, one]) { const x = await settled(a.db, id); assert.deepEqual([x.status, x.provider, x.model], ['done', r.provider, r.model], x.error); }
       const n = 1 + 6 + 6 + 2; assert.deepEqual(seen(), sub ? [0, n, 0] : [n, 0, n]); if (sub) assert.ok(cli.runs().every((c) => c.args[c.args.indexOf('--model') + 1] === 'sonnet')); else assert.ok(f.calls.every((c) => /gemini-3\.5-flash-lite:/.test(c.url)));
@@ -85,7 +85,7 @@ test('a search queued by the version before takes the current way', async () => 
 test('models for one search: offered when there is a choice, only from the list, and Settings stay as they are', async () => {
   const f = scoutApi(); await using({ env: AI, fetchImpl: f, before: people }, async (a) => {
     const page = (await a.go('/search/1')).t; assert.match(page, /Model for this search/); assert.equal(page.match(/value="gemini-3\.5-flash-lite" selected/g).length, 2);
-    assert.match((await a.go('/search/1?exact=1&plan_model=gemini-3.8-flash&scout_model=nope')).t, /<details open data-routes="[^"]*"><summary>Model for this search[\s\S]*value="gemini-3\.8-flash" selected[\s\S]*value="gemini-3\.5-flash-lite" selected/); // a look at the preview keeps the choice
+    assert.match((await a.go('/search/1?exact=1&plan_model=gemini-3.8-flash&scout_model=nope')).t, /<details open data-routes="[^"]*" data-levels="[^"]*"><summary>Model for this search[\s\S]*value="gemini-3\.8-flash" selected[\s\S]*value="gemini-3\.5-flash-lite" selected/); // a look at the preview keeps the choice
     for (const bad of [{ plan_model: 'nope' }, { scout_model: 'sonnet' }]) assert.equal((await a.go('/search/1', { action: 'run', ...bad })).s, 400); assert.equal(a.row('SELECT count(*) n FROM run').n, 0);
     const r = await settled(a.db, await plan(a, 1, { plan_model: 'gemini-3.8-flash', scout_model: 'gemini-3.5-flash-lite' })); assert.equal(r.model, 'gemini-3.8-flash, gemini-3.5-flash-lite'); await a.go(`/run/${r.id}/scout`, form(angle(1))); await settled(a.db, r.id);
     assert.deepEqual(f.asked.map((q) => [q.kind, /models\/([^:]+):/.exec(q.url)[1]]), [['plan', 'gemini-3.8-flash'], ['scout', 'gemini-3.5-flash-lite'], ['pick', 'gemini-3.8-flash']]); assert.equal(a.ai.status.planModel, 'gemini-3.5-flash-lite');

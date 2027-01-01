@@ -18,17 +18,19 @@ const CLAUDE = { 'claude-sonnet-4-6': [...TO_HIGH, 'max'], 'claude-haiku-4-5': [
  * detect is the setting that says this provider is in use. Without one it is a program on this machine, used only when it is asked for by name.
  */
 const PROVIDERS = {
-  gemini: { label: 'Google Gemini', detect: 'GEMINI_API_KEY', endpoint: 'https://generativelanguage.googleapis.com', plan: 'gemini-3.5-flash-lite', scout: 'gemini-3.5-flash-lite', models: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'], efforts: { 'gemini-3.5-flash-lite': ['default', 'minimal', 'low', 'medium', 'high'], 'gemini-3.8-flash': TO_HIGH }, custom: ['default'] },
-  openai: { label: 'OpenAI', detect: 'OPENAI_API_KEY', endpoint: 'https://api.openai.com', plan: 'gpt-6-luna', scout: 'gpt-6-luna', models: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol'], efforts: { 'gpt-6-luna': TO_XHIGH, 'gpt-6.1-terra': TO_XHIGH, 'gpt-6.2-sol': TO_XHIGH }, custom: ['default'] },
-  anthropic: { label: 'Anthropic', detect: 'ANTHROPIC_API_KEY', endpoint: 'https://api.anthropic.com', plan: 'claude-sonnet-4-6', scout: 'claude-haiku-4-5', models: Object.keys(CLAUDE), efforts: CLAUDE, custom: ['default'] },
+  gemini: { label: 'Gemini API', detect: 'GEMINI_API_KEY', endpoint: 'https://generativelanguage.googleapis.com', plan: 'gemini-3.5-flash-lite', scout: 'gemini-3.5-flash-lite', models: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'], efforts: { 'gemini-3.5-flash-lite': ['default', 'minimal', 'low', 'medium', 'high'], 'gemini-3.8-flash': TO_HIGH }, custom: ['default'] },
+  openai: { label: 'OpenAI API', detect: 'OPENAI_API_KEY', endpoint: 'https://api.openai.com', plan: 'gpt-6-luna', scout: 'gpt-6-luna', models: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol'], efforts: { 'gpt-6-luna': TO_XHIGH, 'gpt-6.1-terra': TO_XHIGH, 'gpt-6.2-sol': TO_XHIGH }, custom: ['default'] },
+  anthropic: { label: 'Anthropic API', detect: 'ANTHROPIC_API_KEY', endpoint: 'https://api.anthropic.com', plan: 'claude-sonnet-4-6', scout: 'claude-haiku-4-5', models: Object.keys(CLAUDE), efforts: CLAUDE, custom: ['default'] },
   // No default model: only the person running the server knows what it serves.
-  'openai-compatible': { label: 'OpenAI-compatible server', detect: 'AI_BASE_URL', plan: '', scout: '', models: [], efforts: {}, custom: TO_XHIGH },
+  'openai-compatible': { label: 'OpenAI-compatible / local server', detect: 'AI_BASE_URL', plan: '', scout: '', models: [], efforts: {}, custom: TO_XHIGH },
   // live: the program says which models it has. The effort of an agy model is part of its name.
   agy: { label: 'Antigravity CLI', live: true, efforts: {}, custom: [], family: /^gemini[ -].*(?:low|medium|high)\)?$/i, plan: 'Gemini Helium (High)', scout: 'Gemini Helium (High)', models: ['Gemini Helium (High)', 'Gemini Helium (Medium)', 'Gemini Neon (Medium)', 'Gemini Neon (High)', 'Gemini Carbon (Medium)'] },
   claude: { label: 'Claude CLI', plan: 'sonnet', scout: 'sonnet', models: ['sonnet', 'opus', 'haiku'], efforts: { sonnet: TO_MAX, opus: TO_MAX, haiku: [], ...CLAUDE }, custom: ['default'], standard: { sonnet: 'high', opus: 'high' }, family: /claude|sonnet|opus|haiku|fable/i },
   codex: { label: 'Codex CLI', live: true, plan: 'gpt-6-astra', scout: 'gpt-6-astra', models: ['gpt-6-astra', 'gpt-5.6-luna'], efforts: { 'gpt-6-astra': [...TO_MAX, 'ultra'], 'gpt-5.6-luna': TO_MAX }, custom: ['default'], standard: { 'gpt-6-astra': 'medium', 'gpt-5.6-luna': 'medium' }, family: /gpt|codex|^o\d/i },
 };
 const NAMES = Object.keys(PROVIDERS), API = NAMES.filter((p) => PROVIDERS[p].detect), CLI = NAMES.filter((p) => !PROVIDERS[p].detect);
+/** The order in which pages list them. */
+const LISTED = [...CLI, 'anthropic', 'openai', 'gemini', 'openai-compatible'];
 const ALIASES = { compatible: 'openai-compatible', local: 'openai-compatible', antigravity: 'agy', 'claude-cli': 'claude', 'codex-cli': 'codex' };
 const OUTPUT_MODES = ['auto', 'json_schema', 'json_object', 'prompt'], MAX_MODELS = 50;
 export const NOT_CONFIGURED = 'AI is not set up. Turn on a connected subscription in Settings, or add one provider key to .env (for example GEMINI_API_KEY) and restart Gift Scout.';
@@ -60,8 +62,9 @@ function fitting(val, provider) {
 }
 
 /**
- * Reads the AI settings: { state, error, secrets, clis, subscriptions, apis, defaultRoute, needsSub }. subscriptions and apis hold what is set up, by provider.
+ * Reads the AI settings: { state, error, secrets, keyed, leftOutBy, clis, subscriptions, apis, defaultRoute, needsSub }. subscriptions and apis hold what is set up, by provider.
  * needsSub is what to say while no subscription is on, when AI_MODE asks for one that .env does not name: Settings may have one. Until then no API is the default. One can only be picked.
+ * keyed are the APIs that have a key or an address in .env, in use or not, and leftOutBy is the setting that keeps the others of them out.
  * clis holds every CLI there is, because Settings can turn on one that .env does not ask for. One with a setting that cannot be used is { provider, label, error } there.
  * A route is one provider and the way to it, written mode:provider, such as subscription:agy. defaultRoute is empty when there are several and
  * nothing says which: then Settings has to, because a guess could spend something that was not chosen.
@@ -72,8 +75,8 @@ export function readAiConfig(env = process.env) {
   const val = (k) => (env[k] ?? '').trim(), alias = (v) => (Object.hasOwn(ALIASES, v) ? ALIASES[v] : v), named = (k) => alias(val(k).toLowerCase());
   const list = (k) => [...new Set(val(k).toLowerCase().split(',').map((s) => alias(s.trim())).filter(Boolean))];
   // Every key, also those of providers not in use, so that none can end up in a message.
-  const secrets = ['GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'AI_API_KEY'].map(val).filter(Boolean);
-  const invalid = (error) => ({ state: 'invalid', error, secrets, clis: {}, subscriptions: {}, apis: {}, defaultRoute: '', needsSub: '', api: null, subscription: null, defaultMode: '' });
+  const secrets = ['GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'AI_API_KEY'].map(val).filter(Boolean), keyed = API.filter((p) => val(PROVIDERS[p].detect));
+  const invalid = (error) => ({ state: 'invalid', error, secrets, keyed, leftOutBy: '', clis: {}, subscriptions: {}, apis: {}, defaultRoute: '', needsSub: '', api: null, subscription: null, defaultMode: '' });
 
   const provider = named('AI_PROVIDER'), legacy = val('CLAUDE_CLI_ENABLED') === '1', only = CLI.includes(provider), sub = named('AI_SUB_PROVIDER'), subList = list('AI_SUB_PROVIDERS'), apiList = list('AI_API_PROVIDERS');
   if (provider && !NAMES.includes(provider)) return invalid(`AI_PROVIDER in .env is not a known provider. Use one of: ${NAMES.join(', ')}.`);
@@ -88,10 +91,10 @@ export function readAiConfig(env = process.env) {
   // Next to AI_SUB_PROVIDERS, a CLI in AI_PROVIDER only says which one to start with. By itself it means that CLI and nothing else.
   if (only && apiList.length && !subList.length) return invalid(`AI_PROVIDER is ${provider}, which means that CLI and no API, but AI_API_PROVIDERS asks for APIs. Name the CLI in AI_SUB_PROVIDERS instead, or remove one of them from .env.`);
 
-  // With a CLI in AI_PROVIDER no API is set up unless AI_API_PROVIDERS asks for it by name, so a key that is also there can never be billed.
-  const found = API.filter((p) => val(PROVIDERS[p].detect)), apiNames = apiList.length ? apiList : only ? [] : provider ? [provider] : found;
+  // With a CLI in AI_PROVIDER, or with AI_MODE=subscription, no API is set up unless one is asked for by name, so a key that is also there can never be billed.
+  const mode = val('AI_MODE').toLowerCase(), unnamed = !apiList.length && !provider, apiNames = apiList.length ? apiList : only || (unnamed && mode === 'subscription') ? [] : provider ? [provider] : keyed;
   // Guessing here could bill the wrong account.
-  if (!apiList.length && apiNames.length > 1) return invalid(`More than one AI provider is set up (${found.join(', ')}). Set AI_PROVIDER in .env to pick one, or list the ones to use in AI_API_PROVIDERS.`);
+  if (!apiList.length && apiNames.length > 1) return invalid(`More than one AI provider is set up (${keyed.join(', ')}). Set AI_PROVIDER in .env to pick one, or list the ones to use in AI_API_PROVIDERS.`);
   // A model name means nothing to another provider, so with several of a kind each one has settings of its own.
   for (const [names, prefix] of [[apiNames, 'AI'], [clis, 'AI_SUB']]) {
     const k = names.length > 1 && KINDS_OF_MODEL.map((kind) => `${prefix}_${kind}`).find(val);
@@ -102,16 +105,16 @@ export function readAiConfig(env = process.env) {
   for (const p of new Set([...clis, ...CLI])) {
     const asks = clis.includes(p);
     // Until AI_SUB_PROVIDERS came, the general settings won over CLAUDE_PLAN_MODEL and CLAUDE_SCOUT_MODEL. A .env from then keeps its models.
-    // Without any CLI in .env they are for the one that Settings turns on.
-    const own = prefixOf(p), shared = clis.length > 1 || (clis.length && !asks) ? [] : ['AI_SUB', ...((only || !clis.length) && !apiNames.length ? ['AI'] : [])];
+    // Without any CLI in .env they are for the one that Settings turns on. AI_... can also be meant for a key that AI_MODE leaves out.
+    const own = prefixOf(p), shared = clis.length > 1 || (clis.length && !asks) ? [] : ['AI_SUB', ...((only || (!clis.length && !(unnamed && keyed.length))) && !apiNames.length ? ['AI'] : [])];
     const c = readCli(asks ? val : fitting(val, p), p, asks && p === 'claude' && !subList.length ? [...shared, own] : [own, ...shared]); if (c.error && asks) return invalid(c.error);
     all[p] = c.error ? { provider: p, label: PROVIDERS[p].label, error: c.error } : c; if (asks) subscriptions[p] = c;
   }
 
   const routes = [...clis, ...apiNames].map((p) => ({ key: `${modeOf(p)}:${p}`, mode: modeOf(p) })), has = (key) => routes.some((r) => r.key === key);
-  const mode = val('AI_MODE').toLowerCase(), inMode = routes.filter((r) => r.mode === mode);
+  const inMode = routes.filter((r) => r.mode === mode);
   if (!['', 'api', 'subscription'].includes(mode)) return invalid('AI_MODE in .env is not valid. Use api or subscription, or leave it empty.');
-  const needsSub = mode === 'subscription' && !inMode.length ? 'AI_MODE in .env is subscription, but no subscription is turned on, so nothing was sent. Turn one on in Settings, or pick another provider there.' : '';
+  const needsSub = mode === 'subscription' && !inMode.length ? 'AI_MODE in .env is subscription, but no subscription is turned on, so nothing was sent. Turn one on in Settings' + (apiNames.length ? ', or pick another provider there.' : '.') : '';
   if (mode === 'api' && !inMode.length) return invalid(`AI_MODE is api, but ${only ? 'AI_PROVIDER names a subscription CLI' : 'no AI provider key is set'}. Set up an API in .env or remove AI_MODE.`);
   // Without the two lists, AI_PROVIDER has a second job: saying which of several keys to use. AI_MODE=subscription next to that is no contradiction.
   const picksKey = !only && mode === 'subscription' && !subList.length && !apiList.length, first = provider && !picksKey ? `${modeOf(provider)}:${provider}` : '';
@@ -127,7 +130,7 @@ export function readAiConfig(env = process.env) {
   const defaultRoute = needsSub ? '' : routes.length === 1 ? routes[0].key : wanted || first || (mode ? (inMode.length === 1 ? inMode[0].key : '')
     : !subList.length && !apiList.length && clis.length === 1 && apiNames.length === 1 ? `api:${apiNames[0]}` : '');
   const sole = (o) => (Object.keys(o).length === 1 ? Object.values(o)[0] : null);
-  return { state: routes.length ? 'ready' : 'disabled', error: '', secrets, clis: all, subscriptions, apis, defaultRoute, needsSub, api: sole(apis), subscription: sole(subscriptions), defaultMode: defaultRoute.split(':')[0] };
+  return { state: routes.length ? 'ready' : 'disabled', error: '', secrets, keyed, leftOutBy: apiList.length ? 'AI_API_PROVIDERS' : provider ? 'AI_PROVIDER' : 'AI_MODE', clis: all, subscriptions, apis, defaultRoute, needsSub, api: sole(apis), subscription: sole(subscriptions), defaultMode: defaultRoute.split(':')[0] };
 }
 /** To a program, a name that starts with a dash would be an option. */
 const badName = (m, cli) => m.length > 120 || /\p{Cc}/u.test(m) || (cli && m.startsWith('-'));
@@ -273,7 +276,7 @@ export function createAi({ config, spend, dataDir, env = process.env, savedRoute
   /** { key, lost }: the route that was asked for, by Settings or else by .env, whether or not it can be used, and what to say when it is not there. key is empty when nothing says which one. */
   function wanted() {
     const chosen = savedRoute(), mode = chosen === null ? savedMode() : null, subs = subsOn();
-    if (chosen !== null) return { key: chosen, lost: 'Your saved AI provider is no longer configured in .env. Pick an available provider in Settings to resume AI features.' };
+    if (chosen !== null) return { key: chosen, lost: `Your saved AI provider is ${config.keyed.some((p) => `api:${p}` === chosen) ? `excluded by ${config.leftOutBy} in .env` : 'no longer configured in .env'}. Pick an available provider in Settings to resume AI features.` };
     // AI_MODE asks for a subscription without naming one: the only one that is on is meant. With none on, an API may be picked, but nothing here does it.
     if (config.needsSub && !subs.length) return { key: '', lost: config.needsSub };
     const key = config.needsSub && subs.length === 1 ? keyOf(subs[0]) : config.defaultRoute;
@@ -290,6 +293,22 @@ export function createAi({ config, spend, dataDir, env = process.env, savedRoute
     if (!usable().length && !config.needsSub) return none('disabled', '');
     const c = find(key); if (!c) return none('unavailable', lost);
     return offline(c) ? none('unavailable', offline(c)) : describe(key);
+  }
+  /** What Settings knows about one CLI: { provider, label, on, connected, error }. connected is null while nobody has looked. One that cannot be used can still be on, so that it can be turned off. */
+  function subscription(provider) {
+    const c = config.clis[provider] ?? { error: 'Not looked for, because .env has to be corrected first.' }, r = detector.last(provider);
+    return { provider, label: PROVIDERS[provider].label, on: isOn(provider), connected: c.error ? false : r?.connected ?? null, error: c.error ?? r?.error ?? '' };
+  }
+  /** [state, reason, note] of a CLI or of an API: why it cannot be picked, in a few words, and what to do about it. */
+  function subscriptionState(provider) {
+    const { on, connected, error } = subscription(provider);
+    return !clis.has(provider) ? ['invalid', 'needs a fix in .env', error] : connected === false ? ['not_connected', 'not connected', error] : on ? ['ready', '', ''] : ['off', 'off', ''];
+  }
+  function apiState(provider) {
+    const { detect } = PROVIDERS[provider];
+    if (config.apis[provider]) return ['configured', '', ''];
+    if (!config.keyed.includes(provider)) return ['not_set', 'not set in .env', `Set ${detect}${provider === 'openai-compatible' ? ' and AI_MODEL' : ''} in .env`];
+    return config.state === 'invalid' ? ['invalid', 'needs a fix in .env', 'Not used until .env is corrected.'] : ['excluded', 'excluded by .env', `${detect} is set, but ${config.leftOutBy} leaves it out. List it in AI_API_PROVIDERS to offer it.`];
   }
   /** Text from outside made safe to show: no keys, tokens, email addresses or places on a disk, one line, short. */
   function safeText(text) {
@@ -422,8 +441,10 @@ export function createAi({ config, spend, dataDir, env = process.env, savedRoute
     /** The routes by mode, for a request that names no more than that. A mode with several providers is left out: it would not say which. */
     get modes() { return Object.fromEntries(['subscription', 'api'].map((m) => [m, usable().filter((c) => c.mode === m)]).filter(([, list]) => list.length === 1).map(([m, [c]]) => [m, describe(keyOf(c))])); },
     get ready() { return current().state === 'ready'; },
-    /** Every CLI there is, for the switches in Settings: { provider, label, on, connected, error }. connected is null while nobody has looked. */
-    get subscriptions() { return Object.values(config.clis).map((c) => { const r = detector.last(c.provider); return { provider: c.provider, label: c.label, on: !c.error && isOn(c.provider), connected: c.error ? false : r?.connected ?? null, error: c.error ?? r?.error ?? '' }; }); },
+    /** Every CLI there is, for the switches in Settings. */
+    get subscriptions() { return CLI.map(subscription); },
+    /** Every provider there is, usable or not: { key, mode, provider, label, state, reason, note }. state is ready for a CLI or configured for an API, and then reason is empty and route(key) has it. Never a key. */
+    get providers() { return LISTED.map((provider) => { const mode = modeOf(provider), [state, reason, note] = (mode === 'api' ? apiState : subscriptionState)(provider); return { key: `${mode}:${provider}`, mode, provider, label: PROVIDERS[provider].label, state, reason, note }; }); },
     /** Looks which CLIs are here and signed in to a subscription, without a question. See createDetector for the options. only counts the ones turned on when it is 'on'. */
     probeSubscriptions: ({ only, ...o } = {}) => detector.probe({ ...o, ...(only && { only: only === 'on' ? [...clis.keys()].filter(isOn) : only }) }),
     /**

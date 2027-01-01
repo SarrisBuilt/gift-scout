@@ -23,6 +23,8 @@ export function fakeFetch(answers) {
   return Object.assign(f, { calls });
 }
 export const gemini = (data, extra = {}) => ({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: typeof data === 'string' ? data : JSON.stringify(data) }] }, ...extra }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 200 } });
+/** What the AI form in Settings sends: the provider, whose models the lists on the page are, and what was picked. */
+export const aiForm = (route, picked = {}) => ({ route, models_for: route, ...picked });
 const later = [];
 process.on('exit', () => { for (const dir of later) try { rmSync(dir, { recursive: true, force: true }); } catch { /* still in use; it is the system's own temporary folder */ } });
 /** By its real name: on macOS and Windows the temporary folder usually goes by another one. */

@@ -63,6 +63,8 @@ After every change to `.env`, run `docker compose up -d --force-recreate`. A pla
 
 Use API keys, subscription CLIs, or both, one or [several at once](#several-at-once). Nothing is used until you turn it on in Settings or name it in `.env`.
 
+**Settings > AI provider** always shows all of them: the three CLIs with a switch each, and the four kinds of API with what `.env` has for them (Configured, Excluded or Not set, never the key). Below is one form for who runs the AI, and a model with its effort for planning and for searching. What cannot be picked now is greyed and says why.
+
 ### With an API key
 
 Fill in **one** key in `.env` and restart. With more than one, set `AI_PROVIDER` too, or list them in `AI_API_PROVIDERS`: Gift Scout refuses to guess which account to bill.
@@ -78,7 +80,7 @@ Fill in **one** key in `.env` and restart. With more than one, set `AI_PROVIDER`
 
 ### With a subscription
 
-If one of these is installed and signed in on the same machine, under the same user, Gift Scout can run on it without an API key. **Settings > Connected subscriptions** lists all three, says which are connected, and has an on/off switch for each. No `.env`, no restart.
+If one of these is installed and signed in on the same machine, under the same user, Gift Scout can run on it without an API key. **Connected subscription CLIs** in Settings lists all three, says which are connected, and has an on/off switch for each. No `.env`, no restart.
 
 | CLI | Name in `.env` | Default model | Sign in with |
 |---|---|---|---|
@@ -90,7 +92,7 @@ If one of these is installed and signed in on the same machine, under the same u
 - **The switch wins.** Once you set it, on or off, it counts over `.env`, also after a restart. Until then, a CLI named in `.env` is on (`AI_PROVIDER=claude`, for example) and the others are off.
 - **Only one that is connected can be turned on.** The first one you turn on, with no other AI set up, is used at once. After that you pick the default provider yourself.
 - **Turning one off stops what was going to use it.** If it was your default, the AI pauses until you pick another. A search that waits for it ends with a message, one in review waits, and one that is running stops at its next question.
-- **Looking costs nothing.** Settings asks each program for its options and who is signed in, and Antigravity for its models. No question goes to an AI. The result is kept for 15 seconds; **Look again** asks at once.
+- **Looking costs nothing.** Settings asks each program for its options and who is signed in, and Antigravity for its models. No question goes to an AI. The result is kept for 15 seconds; **Refresh** asks at once.
 - **What runs on your subscription is not counted here.** It uses the limits of your plan. `MONTHLY_BUDGET_USD` does not see it.
 - **Only a subscription will do.** Whatever Settings showed, before every question Gift Scout checks how the CLI is signed in. When that is an API account, or not clear, nothing is sent.
 - **A failure never moves to an API key.** At the limit of your plan, or signed out, the question ends with a message.
@@ -134,9 +136,11 @@ GEMINI_API_KEY=your-key
 AI_SUB_PROVIDER=codex
 ```
 
-Or leave out `AI_SUB_PROVIDER` and turn the CLI on in Settings. Switch between Subscription and API there at any time, without a restart. A search keeps the way and the models it was started with, also while it waits or is in review. If you take those out of `.env` meanwhile, it stops with a message. `AI_MODE` says which one is used until you choose. With `AI_MODE=subscription` and no CLI in `.env`, that is the one you turned on in Settings. While none is on, nothing runs, and the API key is used only if you pick it in Settings.
+Or leave out `AI_SUB_PROVIDER` and turn the CLI on in Settings. Switch between Subscription and API there at any time, without a restart. A search keeps the way and the models it was started with, also while it waits or is in review. If you take those out of `.env` meanwhile, it stops with a message. `AI_MODE=api` says that it starts with the API.
 
-If you take the one you chose out of `.env`, or turn it off, the AI pauses. It does not move to the other one until you choose that in Settings. With only one set up, saving a model in Settings counts as choosing it.
+`AI_MODE=subscription` says more: a key that is merely there is left out. Settings shows it as Excluded, and it cannot be picked, for a search either. To have it on offer, name it in `AI_PROVIDER` or `AI_API_PROVIDERS`. Without a CLI in `.env`, the one you turned on in Settings is used. While none is on, nothing runs.
+
+If you take the one you chose out of `.env`, or turn it off, the AI pauses. It does not move to the other one until you choose that in Settings. **Save** in Settings counts as choosing the provider it shows, also when it is the only one.
 
 `CLAUDE_CLI_ENABLED=1` from earlier versions still works. It means `AI_SUB_PROVIDER=claude`.
 
@@ -162,7 +166,7 @@ AI_DEFAULT_ROUTE=subscription:claude
 
 ### Choosing a model and its effort
 
-Settings has one list for planning, choosing and the profile chat, and one for searching. Next to each is the effort: how hard the model thinks. Each provider keeps its own choice. `AI_MODELS` (for an API) and `AI_SUB_MODELS` (for the CLI) add models to the lists, up to 50 in all. So does the provider's own setting, such as `GEMINI_MODELS`, which also works with several. **Model for this search** on the search page picks others for one search only.
+Settings has one list for planning, which also chooses the gifts and runs the profile chat, and one for searching. Next to each is the effort: how hard the model thinks. Each provider keeps its own choice. `AI_MODELS` (for an API) and `AI_SUB_MODELS` (for the CLI) add models to the lists, up to 50 in all. So does the provider's own setting, such as `GEMINI_MODELS`, which also works with several. **Model for this search** on the search page picks others for one search only.
 
 | Provider | Models on offer | Effort |
 |---|---|---|
@@ -274,7 +278,7 @@ Real environment variables always win over `.env`. Put values with spaces, `#` o
 | `AI_CUSTOM_EFFORTS` | `default` | The levels of models Gift Scout does not know, separated by commas. |
 | `AI_SUB_PROVIDER` | empty | `agy`, `claude` or `codex` next to an API key. The switch in Settings wins over it. |
 | `AI_SUB_MODEL`, `AI_SUB_PLAN_MODEL`, `AI_SUB_SCOUT_MODEL`, `AI_SUB_MODELS`, `AI_SUB_EFFORT`, `AI_SUB_CUSTOM_EFFORTS` | per CLI | The same, for the subscription CLI. |
-| `AI_MODE` | `api` | With both set up: `api` or `subscription`, until you choose in Settings or it has run on a subscription. |
+| `AI_MODE` | `api` | With both set up: `api` or `subscription`, until you choose in Settings or it has run on a subscription. `subscription` also leaves out a key that `AI_PROVIDER` or `AI_API_PROVIDERS` does not name. |
 | `AGY_BIN`, `CLAUDE_BIN`, `CODEX_BIN` | `agy`, `claude`, `codex` | The command, or its full path. On Windows the full path of the `.exe` file or of the Node script. |
 | `AGY_QUOTA_RESERVE` | `0.03` | For agy: the share of the plan's limit to leave alone. `0` leaves nothing. |
 | `AGY_REQUIRE_TIER` | empty | For agy: run only on a plan whose name contains this. |

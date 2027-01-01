@@ -5,7 +5,7 @@ import { budgetOf } from './db.mjs';
 import { TIERS, VIBES } from './research.mjs';
 import { LABELS, KICKOFF, lastChanges } from './profiler.mjs';
 import { BOUGHT, HORIZON, MOVES, priceMove, spentOn } from './ideas.mjs';
-import { EFFORTS, NOT_CONFIGURED, modelsSetting } from './ai.mjs';
+import { EFFORTS, NOT_CONFIGURED } from './ai.mjs';
 import { AS_OF } from './pricing.mjs';
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -16,6 +16,8 @@ const STATE = { new: 'New', love: 'Saved', bought: 'Bought', wrapped: 'Wrapped',
 const RUN_STATE = { queued: 'Waiting', planning: 'Planning angles', review: 'Review angles', queued_scout: 'Queued to scout', running: 'Searching', done: 'Done', failed: 'Did not finish', stopped: 'Stopped' };
 /** The program is at work, or will be without anyone doing anything. public/app.js has the same list. */
 const BUSY = ['queued', 'planning', 'queued_scout', 'running'];
+/** What the effort levels are called on a page. */
+const LEVELS = { '': 'Automatic', default: 'Provider default', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
 const REJECTS = ['Too cheap', 'Too generic', 'Wrong style', 'Already has similar', 'Too weird'];
 
 /** ai.status is read on every page, never kept: Settings can change it while the server runs. */
@@ -28,12 +30,12 @@ export function makePages({ config, ai }) {
 
   function layout(title, body, { path = '', nav = true, flash = '', refresh = false } = {}) {
     const tab = (href, label) => html`<a href="${href}" ${path === href && html`aria-current="page"`}>${label}</a>`;
-    return html`<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><meta name="theme-color" content="#09090b">
+    return html`<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><meta name="theme-color" content="#0a0a0d">
 <title>${title} | Gift Scout</title><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="stylesheet" href="/styles.css"><script src="/app.js"></script>
 ${refresh && html`<noscript><meta http-equiv="refresh" content="6"></noscript>`}</head><body><a class="skip" href="#main">Skip to content</a>
 <header class="top"><a class="brand" href="/"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 14h22v13H5zM3 9h26v5H3zM16 9v18M16 9c-3-6-9-6-8-2 .6 2 5 2 8 2zm0 0c3-6 9-6 8-2-.6 2-5 2-8 2z"/></svg>Gift Scout</a>
 ${nav && html`<nav aria-label="Main">${tab('/', 'Home')}${tab('/saved', 'Tracker')}${tab('/settings', 'Settings')}</nav>`}
-<button class="theme" type="button" data-theme-toggle hidden aria-label="Switch between dark and light"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg></button></header>
+<button class="theme" type="button" data-theme-toggle hidden aria-label="Switch between dark and light"><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg></button></header>
 <main id="main">${flash && html`<p class="flash" role="status">${flash}</p>`}${body}</main></body></html>`.toString();
   }
 
@@ -42,15 +44,30 @@ ${nav && html`<nav aria-label="Main">${tab('/', 'Home')}${tab('/saved', 'Tracker
   const area = (name, label, hint, value, max = 2000) => html`<label>${label}<small>${hint}</small><textarea name="${name}" rows="3" maxlength="${max}">${value ?? ''}</textarea></label>`;
   /**
    * A model and its effort for one kind of work. The effort list has every level any of the models knows, so that it works without scripts too: the server
-   * refuses a pair that does not go together. app.js, from data-routes, leaves only those of the chosen model. Nothing is shown where no model has any.
+   * refuses a pair that does not go together. app.js, from data-routes, leaves only those of the chosen model. Nothing is shown where there is nothing to choose.
    */
-  function modelSelect(kind, label, effortLabel, { models, ...route }) {
+  function modelSelect(kind, label, { models = [], ...route }) {
     const now = route[`${kind}Model`], level = route[`${kind}Effort`], levels = EFFORTS.filter((e) => models.some((m) => m.efforts.includes(e)));
-    return html`<div class="two"><label>${label}<select name="${kind}_model">${models.map((m) => html`<option value="${m.id}" ${m.id === now && html`selected`}>${m.label}</option>`)}</select></label>
-<label ${!levels.length && html`hidden`}>${effortLabel}<select name="${kind}_effort" ${!levels.length && html`disabled`}><option value="" ${!level && html`selected`}>automatic</option>${levels.map((e) => html`<option value="${e}" ${e === level && html`selected`}>${e}</option>`)}</select></label></div>`;
+    return html`<div class="pair"><label>${label} model<select name="${kind}_model" ${!models.length && html`disabled`}>${models.map((m) => html`<option value="${m.id}" ${m.id === now && html`selected`}>${m.label}</option>`)}</select></label>
+<label ${levels.length < 2 && html`hidden`}>${label} effort<select name="${kind}_effort" ${!levels.length && html`disabled`}><option value="" ${!level && html`selected`}>${LEVELS['']}</option>${levels.map((e) => html`<option value="${e}" ${e === level && html`selected`}>${LEVELS[e]}</option>`)}</select></label></div>`;
+  }
+  const modelRows = (route) => [modelSelect('plan', 'Planning', route ?? {}), modelSelect('scout', 'Searching', route ?? {})];
+  const openRoutes = () => ai.providers.map((p) => ai.route(p.key)).filter(Boolean);
+  /** Who pays, and whether it can search the web. One line, for the provider that is picked. */
+  const billing = ({ mode, label, web }) => (mode === 'subscription' ? `Uses your plan through the ${label}, never an API key. Billing is not tracked here. Web search is built in, but slower.`
+    : web ? `Billed to your own API key, ${config.monthlyBudgetUsd > 0 ? 'guarded by MONTHLY_BUDGET_USD' : 'with no monthly limit set'}. Web search is built in.`
+      : 'Runs on the server in AI_BASE_URL, which may bill you for it. No web search: it suggests from memory, and its links are still checked.');
+  /**
+   * Providers by how each one is paid for. all: also those that cannot be picked now, greyed, and why. Without scripts the button next to the list loads the
+   * models of the one picked there; app.js does that by itself, from data-routes.
+   */
+  function providerSelect(label, now, { all = false, load, exact = false }) {
+    const shown = ai.providers.filter((p) => all || !p.reason), group = (mode, title) => { const list = shown.filter((p) => p.mode === mode); return list.length > 0 && html`<optgroup label="${title}">${list.map((p) => html`<option value="${p.key}" ${p.key === now?.key && html`selected`} ${p.reason && html`disabled`}>${p.label}${p.reason && ` (${p.reason})`}</option>`)}</optgroup>`; };
+    return html`<div class="inline"><label class="grow">${label}<select name="route" ${all && html`required`} data-route-select>${!now?.key && html`<option value="" disabled selected>Pick a provider</option>`}${group('subscription', 'Subscription')}${group('api', 'API key or own server')}</select></label>
+<button class="link" formmethod="get" ${exact ? html`name="exact" value="1"` : html`formaction="/settings"`} formnovalidate data-route-load>${load}</button></div>`;
   }
   /** What app.js needs to know to fit the lists above to each other. Nothing in here is secret. */
-  const forScript = (routes) => JSON.stringify(routes.map(({ key, label, planModel, planEffort, scoutModel, scoutEffort, models }) => ({ key, label, planModel, planEffort, scoutModel, scoutEffort, models })));
+  const forScript = (routes) => JSON.stringify(routes.map((r) => ({ key: r.key, label: r.label, note: billing(r), planModel: r.planModel, planEffort: r.planEffort, scoutModel: r.scoutModel, scoutEffort: r.scoutEffort, models: r.models })));
   const dollars = (name, label, value) => html`<label>${label} (${currency})<input type="number" name="${name}" min="1" max="100000" step="1" inputmode="numeric" value="${value ?? ''}"></label>`;
   const removed = (what, rows, line) => rows.length > 0 && html`<details><summary>Removed ${what} (${rows.length})</summary><ul class="plain">${rows.map(line)}</ul></details>`;
   const occasionSelect = (rows, { withPerson = false } = {}) => html`<label>Occasion<select name="occasion_id" ${withPerson && html`data-occasions`}><option value="">Any time</option>${rows.map(({ o, when }) => html`<option value="${o.id}" data-person="${o.person_id}">${withPerson && `${o.person_name}: `}${occName(o)}${when && `, ${pretty(when)}`}</option>`)}</select></label>`;
@@ -64,7 +81,7 @@ ${nav && html`<nav aria-label="Main">${tab('/', 'Home')}${tab('/saved', 'Tracker
   function occasionRow(r, { onPerson = false, runs = [] } = {}) {
     const { o, when, days } = r, run = runs.find((x) => x.occasion_id === o.id);
     const counts = [r.love && `${r.love} saved`, r.bought && `${r.bought} bought`, r.wrapped && `${r.wrapped} wrapped`].filter(Boolean);
-    return html`<li class="card occ"><div class="when"><span class="badge ${when ? urgency(days) : ''}">${when ? inDays(days) : 'No date'}</span><span class="data">${when ? pretty(when) : o.kind === 'birthday' ? 'Add their birthday' : 'Already passed'}</span></div>
+    return html`<li class="surface-card occ"><div class="when"><span class="badge ${when ? urgency(days) : ''}">${when ? inDays(days) : 'No date'}</span><span class="data">${when ? pretty(when) : o.kind === 'birthday' ? 'Add their birthday' : 'Already passed'}</span></div>
 <div class="what"><strong>${onPerson ? occName(o) : html`<a href="/person/${o.person_id}">${o.person_name}</a>`}</strong><span class="muted">${[!onPerson && occName(o), `${budget(r)}`, onPerson && o.notes].filter(Boolean).join(', ')}</span>
 ${bar(r.spent, (r.max ?? 0) * 100, `Spent for ${occName(o)}`)}${counts.length > 0 && html`<p class="counts">${counts.map((c) => html`<span>${c}</span>`)}</p>`}
 ${onPerson && html`<details><summary>Change</summary>${occasionForm(o.person_id, o)}${post(`/occasion/${o.id}/archive`, 'Remove this occasion', { cls: 'link danger' })}</details>`}</div>
@@ -98,7 +115,7 @@ ${field('notes', 'Notes', { value: o?.notes })}<button class="btn">${o ? 'Save' 
     const have = BOUGHT.includes(i.status);
     const tags = [i.confirmed ? ['Verified', 'ok'] : ['Confirm before buying', 'warn'], { in: ['In stock', 'ok'], later: ['Made to order or preorder', ''], out: ['Sold out', 'warn'] }[i.stock],
       i.shipping != null && [i.shipping === 0 ? 'Free shipping' : `${cash(i.shipping, i.currency)} shipping`, ''], i.arrival === 'yes' ? ['Likely in time', 'ok'] : i.arrival === 'no' ? ['May arrive late', 'warn'] : null, i.source === 'manual' && ['Added by you', '']].filter(Boolean);
-    return html`<li class="card idea ${i.status}" id="i${i.id}">${i.image ? html`<img src="${i.image}" alt="" loading="lazy" referrerpolicy="no-referrer">` : html`<div class="noimg" aria-hidden="true"></div>`}
+    return html`<li class="surface-card idea ${i.status}" id="i${i.id}">${i.image ? html`<img src="${i.image}" alt="" loading="lazy" referrerpolicy="no-referrer">` : html`<div class="noimg" aria-hidden="true"></div>`}
 <div class="body">${i.person_name && html`<p class="for"><a href="/person/${i.person_id}">${i.person_name}</a>${i.kind && `, ${occName(i)}`}</p>`}
 <h3>${i.url ? html`<a href="${i.url}" target="_blank" rel="noopener noreferrer">${i.title}</a>` : i.title}</h3>
 <p class="price"><strong class="data">${priceLine(i)}</strong> <span class="muted">${i.shop}</span></p>${moveBadge(i)}
@@ -116,9 +133,9 @@ ${search && i.status !== 'no' && html`<a href="/search/${search}?like=${i.id}">M
   const cards = (list, occasionId) => html`<ul class="ideas">${list.map((i) => ideaCard(i, occasionId))}</ul>`;
 
   // --- pages ------------------------------------------------------------------
-  const login = (err) => layout('Sign in', html`<section class="narrow card"><h1>Sign in</h1>${err && html`<p class="err" role="alert">${err}</p>`}
+  const login = (err) => layout('Sign in', html`<section class="narrow surface-card"><h1>Sign in</h1>${err && html`<p class="err" role="alert">${err}</p>`}
 <form method="post" action="/login" class="stack"><input type="text" name="username" value="gift-scout" autocomplete="username" hidden><label>Password<input type="password" name="password" required autofocus maxlength="200" autocomplete="current-password"></label><button class="btn primary">Sign in</button></form></section>`, { nav: false });
-  const message = (title, text) => layout(title, html`<section class="narrow card"><h1>${title}</h1><p>${text}</p><p><a class="btn" href="/">Back to Home</a></p></section>`);
+  const message = (title, text) => layout(title, html`<section class="narrow surface-card"><h1>${title}</h1><p>${text}</p><p><a class="btn" href="/">Back to Home</a></p></section>`);
   const setup = (title) => layout(title, html`<section class="narrow"><h1>${title}</h1>${aiNote()}<div class="actions"><a class="btn" href="/settings">Settings</a><a class="btn" href="/">Home</a></div></section>`);
 
   function home({ people, archived, upcoming: { rows, near }, clueCounts, runs, flash }) {
@@ -126,13 +143,13 @@ ${search && i.status !== 'no' && html`<a href="/search/${search}?like=${i.id}">M
     if (!people.length) return layout('Home', html`<section class="hero"><h1>Gifts they will actually love</h1><p class="lead">Keep what you know about your people in one private place: hints they drop, dates, sizes, budgets. ${ai.status.state === 'ready' ? 'Then let the scout find real gifts and check every price.' : 'Paste a link and the price is read for you.'}</p><p><a class="btn primary" href="/person/new">Add the first person</a></p></section>${aiNote()}
 ${removed('people', archived, (p) => html`<li>${p.name} ${post(`/person/${p.id}/restore`, 'Put back')}</li>`)}`, { path: '/', flash });
     return layout('Home', html`<h1 class="sr">Home</h1>
-<section class="card capture" aria-labelledby="drop"><h2 id="drop">Drop a clue</h2><form method="post" action="/clue" data-slow="Saving"><label>Who<select name="person_id" data-person-pick>${people.map((p) => html`<option value="${p.id}">${p.name}</option>`)}</select></label>
+<section class="surface-card capture" aria-labelledby="drop"><h2 id="drop">Drop a clue</h2><form method="post" action="/clue" data-slow="Saving"><label>Who<select name="person_id" data-person-pick>${people.map((p) => html`<option value="${p.id}">${p.name}</option>`)}</select></label>
 <label class="grow">A hint or a product link<input name="text" required maxlength="2000" autocomplete="off" placeholder="Mentioned cold hands on the bike, or https://"></label>${occasionSelect(dated, { withPerson: true })}<button class="btn primary">Save</button></form></section>
-${near.count > 0 && html`<section class="card horizon"><div class="head"><h2>Next ${HORIZON} days</h2><span class="data">${plural(near.count, 'occasion')}</span></div>${near.budget ? bar(near.spent, near.budget, `Spent on occasions in the next ${HORIZON} days`) : html`<p class="data">${cash(near.spent)} spent, no budgets set</p>`}
+${near.count > 0 && html`<section class="surface-card horizon"><div class="head"><h2>Next ${HORIZON} days</h2><span class="data">${plural(near.count, 'occasion')}</span></div>${near.budget ? bar(near.spent, near.budget, `Spent on occasions in the next ${HORIZON} days`) : html`<p class="data">${cash(near.spent)} spent, no budgets set</p>`}
 ${near.budget > 0 && near.open > 0 && html`<p class="fine">${plural(near.open, 'occasion')} without a budget: counted in what is spent only.</p>`}</section>`}
 <h2>Coming up</h2>${dated.length ? html`<ul class="list">${dated.map((r) => occasionRow(r, { runs }))}</ul>` : html`<p class="empty">No dates yet. Open a person to add an occasion.</p>`}
 <div class="head"><h2>People</h2><a class="btn" href="/person/new">+ Add person</a></div>
-<ul class="people">${people.map((p) => { const next = dated.find((r) => r.o.person_id === p.id), n = clueCounts.get(p.id) ?? 0; return html`<li><a class="card" href="/person/${p.id}"><strong>${p.name}</strong><span class="muted">${about(p) || 'No details yet'}</span><span class="data">${next ? `${occName(next.o)} ${inDays(next.days).toLowerCase()}` : 'No date'}</span>${n > 0 && html`<span class="tag">${plural(n, 'clue')}</span>`}</a></li>`; })}</ul>
+<ul class="people">${people.map((p) => { const next = dated.find((r) => r.o.person_id === p.id), n = clueCounts.get(p.id) ?? 0; return html`<li><a class="surface-card" href="/person/${p.id}"><strong>${p.name}</strong><span class="muted">${about(p) || 'No details yet'}</span><span class="data">${next ? `${occName(next.o)} ${inDays(next.days).toLowerCase()}` : 'No date'}</span>${n > 0 && html`<span class="tag">${plural(n, 'clue')}</span>`}</a></li>`; })}</ul>
 ${removed('people', archived, (p) => html`<li>${p.name} ${post(`/person/${p.id}/restore`, 'Put back')}</li>`)}`, { path: '/', flash });
   }
 
@@ -141,12 +158,12 @@ ${removed('people', archived, (p) => html`<li>${p.name} ${post(`/person/${p.id}/
   /** The quick start: a name is enough, the chat asks the rest. */
   const newChat = (v = {}, err = '') => layout('Add a person', html`<h1>Add a person</h1>${newTabs('chat')}${err && html`<p class="err" role="alert">${err}</p>`}
 ${ai.status.state !== 'ready' ? aiNote() : html`<p class="muted">A name is enough. The profiler asks a question or two at a time and fills in the rest. Names, contact details and birthdays are taken out before anything is sent.</p>
-<form method="post" action="/person/new" class="stack card"><input type="hidden" name="mode" value="chat"><div class="two">${field('name', 'Name', { value: v.name, max: 80, required: true })}${field('relation', 'Relationship', { hint: 'Optional', value: v.relation, max: 80 })}${field('birthday', 'Birthday', { hint: 'Optional, only the age is ever sent', type: 'date', value: v.birthday })}${dollars('budget_max', 'Usual budget', v.budget_max)}</div>${occasionChecks()}<button class="btn primary">Start the chat</button></form>`}`);
+<form method="post" action="/person/new" class="stack surface-card"><input type="hidden" name="mode" value="chat"><div class="two">${field('name', 'Name', { value: v.name, max: 80, required: true })}${field('relation', 'Relationship', { hint: 'Optional', value: v.relation, max: 80 })}${field('birthday', 'Birthday', { hint: 'Optional, only the age is ever sent', type: 'date', value: v.birthday })}${dollars('budget_max', 'Usual budget', v.budget_max)}</div>${occasionChecks()}<button class="btn primary">Start the chat</button></form>`}`);
 
   function personForm(p = {}, err = '') {
     const isNew = !p.id;
     return layout(isNew ? 'Add a person' : `Edit ${p.name}`, html`<h1>${isNew ? 'Add a person' : `Edit ${p.name}`}</h1>${isNew && newTabs('form')}${err && html`<p class="err" role="alert">${err}</p>`}
-<form method="post" action="${isNew ? '/person/new' : `/person/${p.id}/edit`}" class="stack card">
+<form method="post" action="${isNew ? '/person/new' : `/person/${p.id}/edit`}" class="stack surface-card">
 <div class="two">${field('name', 'Name', { value: p.name, max: 80, required: true })}${field('relation', 'Relationship', { value: p.relation, max: 80 })}${field('birthday', 'Birthday', { type: 'date', value: p.birthday })}${field('age_note', 'Age or stage', { hint: 'Only if you skip the birthday', value: p.age_note, max: 80 })}</div>
 ${area('interests', 'Interests and hobbies', 'What they do with free time, and how deep they are into it', p.interests)}
 ${area('loves', 'Style and things they love', 'Brands they wear, colors, shows, foods, a gift that landed well', p.loves)}
@@ -160,7 +177,7 @@ ${isNew && occasionChecks()}<div class="actions"><button class="btn primary">Sav
     const of = (...s) => ideas.filter((i) => s.includes(i.status)), lane = (title, list) => list.length > 0 && html`<h3 class="lane">${title} <span class="data">${list.length}</span></h3>${cards(list, rows.find((r) => r.when)?.o.id)}`;
     return layout(p.name, html`<div class="head"><div><h1>${p.name}</h1><p class="muted">${[about(p), p.budget_max && `usually up to ${whole(p.budget_max)}`].filter(Boolean).join(', ')}</p></div>
 <div class="actions"><a class="btn primary" href="/person/${p.id}/interview">Deepen with AI</a><a class="btn" href="/person/${p.id}/edit">Edit manually</a>${p.prev_json && post(`/person/${p.id}/undo`, 'Undo last edit')}</div></div>
-${['interests', 'loves', 'avoid', 'sizes', 'allergies', 'stores', 'owns', 'notes'].some((k) => p[k]) ? html`<dl class="card facts">${['interests', 'loves', 'avoid', 'sizes', 'allergies', 'stores', 'owns', 'notes'].filter((k) => p[k]).map((k) => html`<div class="${k}"><dt>${LABELS[k]}</dt><dd>${p[k]}</dd></div>`)}</dl>` : html`<p class="empty">Nothing on file yet. The more you add, the better the gifts.</p>`}
+${['interests', 'loves', 'avoid', 'sizes', 'allergies', 'stores', 'owns', 'notes'].some((k) => p[k]) ? html`<dl class="surface-card facts">${['interests', 'loves', 'avoid', 'sizes', 'allergies', 'stores', 'owns', 'notes'].filter((k) => p[k]).map((k) => html`<div class="${k}"><dt>${LABELS[k]}</dt><dd>${p[k]}</dd></div>`)}</dl>` : html`<p class="empty">Nothing on file yet. The more you add, the better the gifts.</p>`}
 
 <h2 id="clues">Clues</h2><form method="post" action="/person/${p.id}/clue" class="inline" data-slow="Saving"><label class="grow">Something they said or looked at<input name="text" required maxlength="2000" autocomplete="off"></label><button class="btn">Add clue</button></form>
 ${clues.length > 0 && html`<ul class="plain">${clues.map((c) => html`<li><span>${c.text}${c.url && html` <a href="${c.url}" target="_blank" rel="noopener noreferrer">Open link</a>`} <span class="data">${dayOf(c.created_at)}</span></span>${post(`/clue/${c.id}/archive`, 'Remove')}</li>`)}</ul>`}
@@ -188,20 +205,19 @@ ${runs.length > 0 && html`<h2>Search history</h2><ul class="plain">${runs.map((r
     return html`<ol class="talk" aria-live="polite">${(thread.length ? thread : [{ role: 'assistant', content: opener }]).map((m) => html`<li class="${m.role}"><span class="sr">${m.role === 'user' ? 'You' : 'Profiler'}:</span>${m.content}</li>`)}</ol>
 ${changes.length > 0 && html`<div class="updated"><details><summary><strong>Updated:</strong> ${changes.map((c) => c.label).join(', ')}</summary><dl>${changes.map((c) => html`<div><dt>${c.label}</dt><dd>${c.before && html`<del>${c.before}</del> `}<ins>${c.after || 'emptied'}</ins></dd></div>`)}</dl></details><form method="post" action="/person/${p.id}/undo"><input type="hidden" name="back" value="interview"><button class="link">Undo</button></form></div>`}
 ${err && html`<p class="err" role="alert">${err}</p>`}
-${done && html`<div class="card ready"><p><strong>That is a profile to work with.</strong></p><a class="btn primary" href="${next}">Looks great, find gifts</a></div>`}
+${done && html`<div class="surface-card ready"><p><strong>That is a profile to work with.</strong></p><a class="btn primary" href="${next}">Looks great, find gifts</a></div>`}
 <form method="post" action="/person/${p.id}/interview" class="say" data-chat><label class="grow"><span class="sr">Your answer</span><textarea name="message" rows="2" maxlength="1500" required placeholder="Type your answer">${draft}</textarea></label><button class="btn primary">Send</button></form>
 <div class="actions">${!thread.length && html`<form method="post" action="/person/${p.id}/interview" data-chat><button class="link" name="message" value="${KICKOFF}">${KICKOFF}</button></form>`}${!done && html`<a href="${next}">Find gifts now</a>`}<a href="/person/${p.id}">See the profile</a>${thread.length > 0 && post(`/person/${p.id}/interview/reset`, 'Clear this chat')}</div>`;
   }
   const interview = (v) => layout(`Profile chat: ${v.p.name}`, html`<h1>${v.p.name}</h1><p class="muted">Answer in your own words. Names, contact details and dates are taken out before anything is sent, and every change can be undone.</p>${ai.status.state !== 'ready' ? html`${aiNote()}<div class="actions"><a class="btn" href="/person/${v.p.id}/edit">Edit manually</a></div>` : html`<section id="chat">${chat(v)}</section>`}`, { flash: v.flash });
 
-  const WAY = { subscription: 'Subscription', api: 'API' };
-  /** Provider and models for one search. Without scripts the button next to the provider loads its models; app.js does that by itself, from data-routes. */
+  /** Provider and models for one search. */
   function searchModels(route) {
-    const { status, ready } = ai, routes = ai.routes.filter((r) => r.state === 'ready'), several = routes.length > 1;
+    const { status, ready } = ai, routes = openRoutes(), several = routes.length > 1;
     if (!several && !(ready && status.models.some((m, i) => i || m.efforts.length))) return '';
     const changed = ['key', 'planModel', 'planEffort', 'scoutModel', 'scoutEffort'].some((k) => route[k] !== status[k]);
-    return html`<details${changed && ' open'} data-routes="${forScript(routes)}"><summary>Model for this search</summary>${several && html`<div class="inline"><label class="grow">Provider<select name="route" data-route-select>${!route.key && html`<option value="" selected>Pick a provider</option>`}${routes.map((r) => html`<option value="${r.key}" ${r.key === route.key && html`selected`}>${r.label} (${WAY[r.mode]}${!r.web && ', no web search'})</option>`)}</select></label><button class="link" formmethod="get" name="exact" value="1" data-route-load>Load models for this provider</button></div>`}
-<div class="stack">${modelSelect('plan', 'Planning and choosing', 'Plan effort', route)}${modelSelect('scout', 'Searching', 'Search effort', route)}</div><p class="fine">${several ? 'For this search only.' : `On ${route.label}, for this search only.`} Settings has the ones used otherwise.</p></details>`;
+    return html`<details${changed && ' open'} data-routes="${forScript(routes)}" data-levels="${JSON.stringify(LEVELS)}"><summary>Model for this search</summary>${several && providerSelect('Provider', route, { load: 'Load models for this provider', exact: true })}
+<p data-route-note aria-live="polite">${route.key && billing(route)}</p><div class="stack">${modelRows(route)}</div><p class="fine">${several ? 'For this search only.' : `On ${route.label}, for this search only.`} Settings has the ones used otherwise.</p></details>`;
   }
   /** route: with the models and efforts picked before a look at the preview, else those from Settings. */
   const search = ({ p, o, when, payload, vibe, tier, steer, route, exact }) => layout('Find gifts', html`<h1>Find gifts for ${p.name}</h1><p class="muted">${occName(o)}${when && `, ${pretty(when)} (${inDays(daysBetween(today(), when)).toLowerCase()})`}, ${budget(budgetOf(o, p))}.</p>${aiNote(route)}
@@ -218,7 +234,7 @@ ${searchModels(route)}
   /** draft: what was in the form when it was refused, so that nothing has to be typed twice. */
   function review(r, draft, err) {
     const angles = draft ?? JSON.parse(r.plan_angles_json).map((a) => ({ ...a, use: true }));
-    return html`<section class="card review"><h2>Review angles</h2><p class="muted">These are the directions the scout will search, one search each. Change anything, or untick what does not fit. Names, links and contact details are taken out again before anything is sent.</p>${err && html`<p class="err" role="alert">${err}</p>`}
+    return html`<section class="surface-card review"><h2>Review angles</h2><p class="muted">These are the directions the scout will search, one search each. Change anything, or untick what does not fit. Names, links and contact details are taken out again before anything is sent.</p>${err && html`<p class="err" role="alert">${err}</p>`}
 <form method="post" action="/run/${r.id}/scout" class="stack">${[0, 1, 2, 3].map((n) => { const a = angles[n] ?? { use: true }; return html`<fieldset class="stack"><legend>Angle ${n + 1}</legend><label class="check"><input type="checkbox" name="use_${n}" ${a.use && html`checked`}>Search this one</label>
 ${field(`name_${n}`, 'Name', { value: a.name, max: 80 })}${area(`look_for_${n}`, 'What to look for', angles[n] ? 'The kind of thing' : 'An empty angle is skipped', a.look_for, 1000)}${field(`where_${n}`, 'Where to look', { hint: 'Kinds of shops or makers. Optional.', value: a.where, max: 1000 })}</fieldset>`; })}<button class="btn primary">Scout these angles</button></form>
 ${post(`/run/${r.id}/stop`, 'Stop', { cls: 'btn' })}</section>`;
@@ -227,7 +243,7 @@ ${post(`/run/${r.id}/stop`, 'Stop', { cls: 'btn' })}</section>`;
     const busy = BUSY.includes(r.status), inReview = r.status === 'review', live = !o.archived && !p.archived ? o.id : null, log = lines(r), angles = JSON.parse(r.angles_json), sure = ideas.filter((i) => i.confirmed), maybe = ideas.filter((i) => !i.confirmed);
     const logList = html`<ul class="log" data-log>${log.map((l) => html`<li>${l}</li>`)}</ul>`;
     return layout(`Gifts for ${p.name}`, html`<h1>Gifts for ${p.name}</h1><p class="muted">${[occName(o), r.occasion_date && pretty(r.occasion_date), VIBES[r.vibe]?.label, r.tier !== 'any' && TIERS[r.tier]?.label, budget(budgetOf(o, p)), r.steer && `"${r.steer}"`].filter(Boolean).join(', ')}</p>
-${busy && html`<section class="card busy" data-run="${r.id}"><p role="status"><strong data-status>${RUN_STATE[r.status]}</strong></p><p class="muted">You can leave this page and come back. A search usually takes a few minutes.</p>
+${busy && html`<section class="surface-card busy" data-run="${r.id}"><p role="status"><strong data-status>${RUN_STATE[r.status]}</strong></p><p class="muted">You can leave this page and come back. A search usually takes a few minutes.</p>
 <ul class="angles" data-angles>${angles.map((a) => html`<li class="${a.state}"><strong>${a.name}</strong><span class="data">${a.state === 'done' ? `${a.found} found` : a.state}</span></li>`)}</ul>${logList}${post(`/run/${r.id}/stop`, 'Stop', { cls: 'btn' })}</section>`}
 ${inReview && review(r, draft, err)}
 ${r.status === 'failed' && html`<p class="err" role="alert">The search did not finish. ${r.error}</p>`}${r.status === 'stopped' && html`<p class="empty">You stopped this search.</p>`}
@@ -244,41 +260,41 @@ ${r.outbound_json && html`<details><summary>What the AI was told</summary><pre>$
   function saved({ ideas, show, flash }) {
     const key = Object.hasOwn(FILTERS, show) ? show : '', list = ideas.filter((i) => FILTERS[key][1].includes(i.status));
     const have = ideas.filter((i) => BOUGHT.includes(i.status) && i.currency === currency), spent = have.reduce((s, i) => s + spentOn(i), 0);
-    return layout('Gift tracker', html`<h1>Gift tracker</h1><div class="card totals"><div><span class="data big">${cash(spent)}</span><span class="muted">spent on ${plural(have.length, 'gift')}</span></div><div><span class="data big">${ideas.filter((i) => i.status === 'bought').length}</span><span class="muted">still to wrap</span></div><div><span class="data big">${ideas.filter((i) => i.status === 'love').length}</span><span class="muted">saved</span></div></div>
+    return layout('Gift tracker', html`<h1>Gift tracker</h1><div class="surface-card totals"><div><span class="data big">${cash(spent)}</span><span class="muted">spent on ${plural(have.length, 'gift')}</span></div><div><span class="data big">${ideas.filter((i) => i.status === 'bought').length}</span><span class="muted">still to wrap</span></div><div><span class="data big">${ideas.filter((i) => i.status === 'love').length}</span><span class="muted">saved</span></div></div>
 <nav class="tabs" aria-label="Show">${Object.entries(FILTERS).map(([k, [l, s]]) => html`<a href="/saved${k && `?show=${k}`}" ${k === key && html`aria-current="page"`}>${l} <span class="data">${ideas.filter((i) => s.includes(i.status)).length}</span></a>`)}</nav>
 ${list.length ? cards(list) : html`<p class="empty">Nothing here yet. Save a gift from a search, or paste a link on Home.</p>`}`, { path: '/saved', flash });
   }
 
+  const BADGE = { disabled: ['Off (optional)', ''], invalid: ['Needs a fix', 'warn'], unavailable: ['Pick a provider', 'warn'], ready: ['Configured', 'ok'] };
+  const API_BADGE = { configured: ['Configured', 'ok'], excluded: ['Excluded', ''], invalid: ['Needs a fix', 'warn'], not_set: ['Not set', ''] };
+  const badge = ([text, cls]) => html`<span class="badge ${cls}">${text}</span>`;
   /** Every CLI there is, whether it is connected, and a switch for it. One that is not connected can be turned off, not on. */
-  function aiSubs() {
-    const list = ai.subscriptions;
-    return html`<h3 id="subs">Connected subscriptions</h3>${list.length ? html`<ul class="plain subs">${list.map(({ provider, label, on, connected, error }) => html`<li><span><strong>${label}</strong> <span class="tag ${connected ? 'ok' : ''}">${connected ? 'Connected' : 'Not connected'}</span>${error && html`<small>${error}</small>`}</span>
-<form method="post" action="/settings/ai-subs"><input type="hidden" name="provider" value="${provider}"><button class="switch" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="Use ${label}" name="enabled" value="${on ? '0' : '1'}" ${!on && !connected && html`disabled`}>${on ? 'On' : 'Off'}</button></form></li>`)}</ul>
-<p class="fine">Off until you turn it on here or name it in .env. What you set here counts, whatever .env says. Looking only asks each program who is signed in, never the AI.</p>${post('/settings/ai-refresh', 'Look again', { cls: 'btn', slow: 'Looking' })}` : html`<p class="fine">Correct .env first. Then the subscriptions on this machine show up here.</p>`}`;
+  const aiSubs = () => html`<div class="head"><h3 id="subs">Connected subscription CLIs</h3><form method="post" action="/settings/ai-refresh" data-slow="Checking"><button class="btn small"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.3-4L3 10M3 4v6h6M4 13a8 8 0 0 0 14.3 4L21 14M21 20v-6h-6"/></svg><span data-text>Refresh</span></button></form></div>
+<ul class="surface-raised rows">${ai.subscriptions.map(({ provider, label, on, connected, error }) => html`<li><form method="post" action="/settings/ai-subs" class="row" data-slow=""><input type="hidden" name="provider" value="${provider}"><span class="who"><strong class="${!connected && !on ? 'faint' : ''}">${label}</strong> ${badge(connected ? ['Connected', 'ok'] : ['Not connected', on ? 'warn' : ''])}</span><span class="onoff" aria-hidden="true">${on ? 'On' : 'Off'}</span>
+<button class="switch" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="Use ${label}" ${error && html`aria-describedby="why-${provider}"`} name="enabled" value="${on ? '0' : '1'}" ${!on && !connected && html`disabled`}></button></form>${error && html`<p class="fine" id="why-${provider}">${error}</p>`}</li>`)}</ul>
+<p class="fine">Off until you turn one on here or name it in <code>.env</code>. What you set here counts, whatever <code>.env</code> says. Checking only asks each program who is signed in, never the AI. A subscription never falls back to an API key or to another CLI.</p>`;
+  /** What .env has for each API. Never the key itself. */
+  const aiApis = () => html`<h3>API keys &amp; local servers</h3><ul class="surface-raised rows">${ai.providers.filter((p) => p.mode === 'api').map(({ label, state, note }) => html`<li><span class="who"><strong class="${state === 'configured' ? '' : 'faint'}">${label}</strong> ${badge(API_BADGE[state])}</span>${note && html`<p class="fine">${note}</p>`}</li>`)}</ul>
+<p class="fine">These come from <code>.env</code>. Restart Gift Scout after a change. Their connection is not tested here, and a key is never shown.</p>`;
+  /** One form for everything: who runs the AI, and a model with its effort for each kind of work. Nothing is picked while the AI is paused, because the provider decides who pays. pick: see settingsPage. */
+  function aiForm(pick) {
+    const open = openRoutes(), now = pick ?? (ai.ready ? ai.status : null);
+    return html`<form method="post" action="/settings/ai" class="stack" data-slow="Saving" data-routes="${forScript(open)}" data-levels="${JSON.stringify(LEVELS)}"><input type="hidden" name="models_for" value="${now?.key ?? ''}">${providerSelect('Active provider', now, { all: true, load: 'Show its models' })}
+${!open.length && html`<p>None can be picked yet. Turn on a connected subscription CLI, or set up an API provider.</p>`}<p data-route-note aria-live="polite">${now && billing(now)}</p>
+<div class="stack" data-route-models ${!now && html`hidden`}>${modelRows(now)}</div>
+<div class="actions"><button class="btn primary" data-route-save ${!open.length && html`disabled`}>Save</button></div></form>
+<p class="fine">Planning also chooses the gifts and runs the profile chat. What you save counts from the next chat turn or search on. A search that is running, waiting or in review finishes on what it started with, unless you turn that off. More effort takes longer and uses more of your plan or budget. To add models to a list, set <code>AGY_MODELS</code>, <code>CLAUDE_MODELS</code>, <code>GEMINI_MODELS</code> and the like in <code>.env</code>.</p>`;
   }
-  /** With several routes set up, a choice. With one, what it is comes from the list below and this says how to get others. When the saved one is gone, or nothing says which of several to use, it has to be chosen on purpose, even if there is only one left. */
-  function aiRoute() {
-    const { routes, status } = ai, paused = status.state === 'unavailable', subs = routes.filter((r) => r.mode === 'subscription'), open = routes.filter((r) => r.state === 'ready');
-    if (!routes.length) return '';
-    if (routes.length === 1 && !(paused && open.length)) return html`<p class="fine">${subs.length ? `Runs on your subscription, only while the ${subs[0].label} is signed in to one. Turn on another one above, or add an API key in .env,` : 'Runs on your API key. Turn on a subscription above, or list more APIs in AI_API_PROVIDERS in .env,'} and you can switch between them here.</p>`;
-    const hint = { subscription: 'Uses the limits of your plan, not an API key. Billing is not tracked here (slower searches)', api: `Fast (~1 min searches), billed to your API key (${config.monthlyBudgetUsd > 0 ? 'guarded by MONTHLY_BUDGET_USD' : 'no monthly limit set'})` };
-    return html`<form method="post" action="/settings/ai-mode" class="stack"><fieldset class="vibes"><legend>${paused ? 'Pick what to run the AI on from now on' : 'Run the AI on'}</legend>${open.map((r) => html`<label class="vibe"><input type="radio" name="route" value="${r.key}" required ${r.key === status.key && html`checked`}><span><strong>${WAY[r.mode]}: ${r.label}</strong><small>${hint[r.mode]}</small></span></label>`)}</fieldset><button class="btn" ${!open.length && html`disabled`}>Save AI provider</button></form>
-<p class="fine">Applies at once, to the next chat turn or search. A search that is running, waiting or in review finishes on what it started with, unless you turn that off.${subs.length > 0 && ' A subscription is used only while its CLI is signed in to one. When it fails, no API key and no other CLI takes over.'}</p>`;
-  }
-  /** One choice per kind of work, for the route in use. */
-  function aiModels() {
-    const { status } = ai, { key, mode, provider, label } = status;
-    return html`<form method="post" action="/settings/ai" class="stack" data-routes="${forScript([status])}"><input type="hidden" name="route" value="${key}">${modelSelect('plan', 'Planning, choosing, profile chat model', 'Planning effort', status)}${modelSelect('scout', 'Searching model', 'Searching effort', status)}<button class="btn">Save models</button></form>
-<p class="fine">For ${label}, from the next chat turn or search. More effort takes longer and uses more of your ${mode === 'subscription' ? 'plan' : 'budget'}.${provider === 'agy' && ' For this one it is part of the model name.'} To add a model to the list, set ${modelsSetting(provider)} in .env.${ai.routes.length === 1 && ` Saving also keeps the AI on ${mode === 'subscription' ? 'your subscription' : 'your API key'} if you set up another way later.`}</p>`;
-  }
+  const aiState = ({ state, error }) => (state === 'disabled' ? html`<p><strong>AI is not set up yet.</strong> Clues, links, prices, the tracker and the calendar all work without it. To plan and search with AI, turn on a connected subscription below, or set up your own API key or a local server such as Ollama.</p>`
+    : state !== 'ready' && html`<p class="watch" role="alert"><strong>${state === 'invalid' ? 'AI is off until this is corrected.' : 'AI is paused.'}</strong> ${error}</p>`);
 
-  const settings = ({ used, feedUrl, signOut, flash }) => layout('Settings', html`<h1>Settings</h1>
-<section class="card"><h2>AI</h2>${aiNote()}${aiSubs()}${ai.routes.length > 0 && html`<h3>Default provider</h3>`}${aiRoute()}${ai.status.state === 'ready' && html`<dl class="facts"><div><dt>Provider</dt><dd>${ai.status.label}</dd></div><div><dt>Web search</dt><dd>${ai.status.web ? 'Built in' : 'Not available, brainstorm only'}</dd></div></dl>${aiModels()}`}
-<h3>Estimated this month</h3>${config.monthlyBudgetUsd > 0 ? html`<div class="bar"><progress max="${config.monthlyBudgetUsd}" value="${Math.min(used, config.monthlyBudgetUsd)}" aria-label="Estimated AI spend this month"></progress><span class="data">$${used.toFixed(2)} of $${config.monthlyBudgetUsd}</span></div>` : html`<p class="data">$${used.toFixed(2)}, no limit set</p>`}
-<p class="fine">A careful estimate made on this computer from public prices of ${AS_OF}, not a bill. It stops new API calls at MONTHLY_BUDGET_USD. Set a hard limit with your provider too.${ai.routes.some((r) => r.mode === 'subscription') && ' What runs on your subscription is not counted here.'}</p></section>
-<section class="card"><h2>Calendar feed</h2><p>Subscribe to this link in Apple Calendar, Google Calendar or Outlook to see every occasion, with reminders 14 and 3 days before. It never mentions a gift.</p><label>Private link<input readonly value="${feedUrl}" data-copy></label>
+  const settings = ({ used, feedUrl, signOut, flash, pick, err }) => layout('Settings', html`<h1>Settings</h1>${err && html`<p class="err" role="alert">${err}</p>`}
+<section class="surface-card ai" id="ai" aria-labelledby="ai-title"><div class="head"><h2 id="ai-title">AI provider</h2>${badge(BADGE[ai.status.state])}</div>${aiState(ai.status)}${aiSubs()}${aiApis()}${aiForm(pick)}</section>
+<section class="surface-card"><h2>Estimated this month</h2>${config.monthlyBudgetUsd > 0 ? html`<div class="bar"><progress max="${config.monthlyBudgetUsd}" value="${Math.min(used, config.monthlyBudgetUsd)}" aria-label="Estimated AI spend this month"></progress><span class="data">$${used.toFixed(2)} of $${config.monthlyBudgetUsd}</span></div>` : html`<p class="data">$${used.toFixed(2)}, no limit set</p>`}
+<p class="fine">A careful estimate made on this computer from public prices of ${AS_OF}, not a bill. It stops new API calls at <code>MONTHLY_BUDGET_USD</code>. Set a hard limit with your provider too.${ai.routes.some((r) => r.mode === 'subscription') && ' What runs on your subscription is not counted here.'}</p></section>
+<section class="surface-card"><h2>Calendar feed</h2><p>Subscribe to this link in Apple Calendar, Google Calendar or Outlook to see every occasion, with reminders 14 and 3 days before. It never mentions a gift.</p><label>Private link<input readonly value="${feedUrl}" data-copy></label>
 <p class="fine">Anyone with this link can read names and dates, so keep it to yourself. A new link stops the old one at once.</p>${post('/settings/calendar-token', 'Rotate calendar token', { cls: 'btn' })}</section>
-<section class="card"><h2>This server</h2><dl class="facts"><div><dt>Currency</dt><dd class="data">${currency}</dd></div><div><dt>Shops must ship to</dt><dd class="data">${country}</dd></div><div><dt>Time zone</dt><dd class="data">${config.tz}</dd></div><div><dt>Automatic searches</dt><dd>${config.cronSecret ? `On when your scheduler calls /api/cron/upcoming, for occasions within ${config.autoScoutDays} days` : 'Off. Set CRON_SECRET in .env to use them.'}</dd></div></dl><p class="fine">These come from .env. Restart Gift Scout after a change.</p></section>
+<section class="surface-card"><h2>This server</h2><dl class="facts"><div><dt>Currency</dt><dd class="data">${currency}</dd></div><div><dt>Shops must ship to</dt><dd class="data">${country}</dd></div><div><dt>Time zone</dt><dd class="data">${config.tz}</dd></div><div><dt>Automatic searches</dt><dd>${config.cronSecret ? `On when your scheduler calls /api/cron/upcoming, for occasions within ${config.autoScoutDays} days` : 'Off. Set CRON_SECRET in .env to use them.'}</dd></div></dl><p class="fine">These come from .env. Restart Gift Scout after a change.</p></section>
 ${signOut && post('/logout', 'Sign out', { cls: 'btn' })}`, { path: '/settings', flash });
 
   return { login, message, setup, home, newChat, personForm, person, chat, interview, search, run, runStatus, saved, settings };
