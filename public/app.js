@@ -31,12 +31,13 @@ document.addEventListener('DOMContentLoaded', () => {
       el.replaceChildren(...levels.map((e) => new Option(levelNames[e] ?? e, e, e === now, e === now))); el.disabled = !levels.length; el.closest('label').hidden = levels.length < 2;
     };
     const fit = () => {
+      if (route) for (const el of document.querySelectorAll('[data-models-of]')) el.hidden = el.dataset.modelsOf !== route.value;
       const r = route ? routes.find((x) => x.key === route.value) : routes[0]; if (part('save')) part('save').disabled = !r; if (!r) return;
       const other = r.key !== shown; shown = r.key; if (owner) owner.value = r.key;
       if (part('note')) part('note').textContent = r.note; if (part('models')) part('models').hidden = false;
       for (const kind of ['plan', 'scout']) {
         const models = list(`${kind}_model`); models.disabled = false;
-        if (other) models.replaceChildren(...r.models.map((m) => new Option(m.label, m.id, m.id === r[`${kind}Model`], m.id === r[`${kind}Model`])));
+        if (other) models.replaceChildren(...(r[`${kind}Model`] ? [] : [Object.assign(new Option('Pick a model', '', true, true), { disabled: true })]), ...r.models.map((m) => new Option(m.label, m.id, m.id === r[`${kind}Model`], m.id === r[`${kind}Model`])));
         effort(kind, r, other ? r[`${kind}Effort`] : undefined);
       }
     };

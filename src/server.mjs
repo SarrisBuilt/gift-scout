@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { createAi, modelsSetting, AiError } from './ai.mjs';
+import { badApiModelName, createAi, modelsSetting, AiError } from './ai.mjs';
 import { createAuth, isHttps, refuse, sameSecret, visitor } from './auth.mjs';
 import { calendar } from './calendar.mjs';
 import { cleanDeadJobDirs } from './cli-exec.mjs';
@@ -24,17 +24,17 @@ const HEADERS = {
 const PFIELDS = ['name', 'relation', 'birthday', 'age_note', 'interests', 'loves', 'avoid', 'sizes', 'allergies', 'stores', 'owns', 'notes'];
 const EDITABLE = [...PFIELDS, 'budget_max'];
 const FLASH = { saved: 'Saved.', removed: 'Removed. You can put it back below.', restored: 'Put back.', undone: 'Undone.', added: 'Added.', clue: 'Clue saved.', gift: 'Gift saved, with the price read from the shop.', unread: 'Gift saved, but the shop page could not be read. Check the price yourself.',
-  same: 'Checked. The price has not changed.', down: 'Checked. The price dropped.', up: 'Checked. The price rose.', nocheck: 'The price could not be confirmed this time. The last known one is still shown.', token: 'New calendar link made. The old one no longer works.', cleared: 'Chat cleared. The profile stays as it is.', ai_saved: 'AI settings saved.', ai_route: 'AI provider saved, with the models last picked for it. Change them below if you like.', ai_on: 'Subscription turned on.', ai_off: 'Subscription turned off.', ai_checked: 'Checked again. What was found is below.' };
+  same: 'Checked. The price has not changed.', down: 'Checked. The price dropped.', up: 'Checked. The price rose.', nocheck: 'The price could not be confirmed this time. The last known one is still shown.', token: 'New calendar link made. The old one no longer works.', cleared: 'Chat cleared. The profile stays as it is.', ai_saved: 'AI settings saved.', ai_route: 'AI provider saved, with the models last picked for it. Change them below if you like.', ai_on: 'Subscription turned on.', ai_off: 'Subscription turned off.', ai_checked: 'Checked again. What was found is below.', ai_model_added: 'Model added. You can pick it in the lists now.', ai_model_removed: 'Model removed. If it was picked, the AI pauses until you pick another one.' };
 const MAX_BODY = 64_000;
 
-const modelKey = (kind, mode, provider) => `ai_${kind}_model:${mode}:${provider}`, effortKey = (kind, route) => `ai_${kind}_effort:${route}`, subKey = (provider) => `ai_sub_enabled:${provider}`;
+const modelKey = (kind, mode, provider) => `ai_${kind}_model:${mode}:${provider}`, effortKey = (kind, route) => `ai_${kind}_effort:${route}`, subKey = (provider) => `ai_sub_enabled:${provider}`, addedKey = (provider) => `ai_api_models:${provider}`;
 /** ai_mode is what earlier versions read, so going back to one keeps the choice. */
 const saveRoute = (db, key) => { setSetting(db, 'ai_route', key); setSetting(db, 'ai_mode', key.split(':')[0]); }, undecided = (db) => getSetting(db, 'ai_route') === null && getSetting(db, 'ai_mode') === null;
 /** Everything wired together. fetchImpl, cliEnv and checkLink are replaced in tests. */
 export function compose({ config, db, fetchImpl, cliEnv, checkLink = realCheck }) {
   const { currency, country } = config;
   const spend = createSpend(db, { budgetUsd: config.monthlyBudgetUsd });
-  const ai = createAi({ config: config.ai, spend, fetchImpl, dataDir: config.dataDir, env: cliEnv, savedRoute: () => getSetting(db, 'ai_route'), savedMode: () => getSetting(db, 'ai_mode'), savedModel: (...of) => getSetting(db, modelKey(...of)), savedEffort: (...of) => getSetting(db, effortKey(...of)), savedSub: (provider) => getSetting(db, subKey(provider)) });
+  const ai = createAi({ config: config.ai, spend, fetchImpl, dataDir: config.dataDir, env: cliEnv, savedRoute: () => getSetting(db, 'ai_route'), savedMode: () => getSetting(db, 'ai_mode'), savedModel: (...of) => getSetting(db, modelKey(...of)), savedEffort: (...of) => getSetting(db, effortKey(...of)), savedSub: (provider) => getSetting(db, subKey(provider)), savedModels: (provider) => getSetting(db, addedKey(provider)) });
   // Running on a subscription counts as a choice from the first start on. Otherwise taking it out of .env later would move everything to an API key that is also there,
   // or to another CLI. An ai_mode from an earlier version does not say which one it was, so it is not enough.
   tx(db, () => { if (getSetting(db, 'ai_route') === null && ai.wanted.startsWith('subscription:')) saveRoute(db, ai.wanted); });
@@ -84,8 +84,10 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
   const keyIn = (f) => f.get('route') ?? ai.modes[f.get('mode')]?.key;
   /** pick: the provider whose models a browser without scripts asked to see. Nothing is saved by that. */
   async function settingsPage(q, req, extra) { await ai.probeSubscriptions(); return P.settings({ used: spend.used(), feedUrl: feedUrl(req), signOut: auth.required, pick: ai.route(q.get('route')), flash: flash(q), ...extra }); }
-  /** A refused AI form is answered with the page it came from, and why on top. */
-  const onSettings = (fn) => async (ids, f, q, req) => { try { return await fn(ids, f, q, req); } catch (e) { if (!(e instanceof UserError) || wantsJson(req)) throw e; return { status: e.status, body: await settingsPage(q, req, { flash: '', err: e.message }) }; } };
+  /** A refused AI form is answered with the page it came from, and why on top. shown(f): the provider that page showed, when it may be another than the one in use. */
+  const onSettings = (fn, shown) => async (ids, f, q, req) => { try { return await fn(ids, f, q, req); } catch (e) { if (!(e instanceof UserError) || wantsJson(req)) throw e; return { status: e.status, body: await settingsPage(q, req, { flash: '', err: e.message, ...(shown && { pick: ai.route(shown(f)) }) }) }; } };
+  /** The key of the API that a form about its models names, by provider or by route. */
+  const apiIn = (f) => (f.has('route') ? f.get('route') : `api:${f.get('provider')}`);
   /** Back to the page the button was on. */
   function back(req, m, id, fallback) {
     let to = fallback, show = '';
@@ -126,11 +128,28 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
       // Without scripts the lists still have the models of the provider the page was loaded with. Those mean nothing to another one, which keeps its own.
       const moved = f.get('models_for') !== r.key, sent = moved ? [] : ['plan', 'scout'].flatMap((kind) => ['model', 'effort'].map((what) => [kind, what, f.get(`${kind}_${what}`)])).filter(([, , v]) => v !== null);
       if (sent.length) try { ai.resolveRoute({ route: r.key, planModel: f.get('plan_model') ?? r.planModel, planEffort: f.get('plan_effort'), scoutModel: f.get('scout_model') ?? r.scoutModel, scoutEffort: f.get('scout_effort') }); } catch {
-        throw new UserError(`Nothing was saved. Pick a model from the list, and an effort that model has. ${modelsSetting(r.provider)} in .env can add more models.`);
+        throw new UserError(`Nothing was saved. Pick a model from the list, and an effort that model has. ${r.mode === 'api' ? 'Custom API models on this page' : `${modelsSetting(r.provider)} in .env`} can add more models.`);
       }
       tx(db, () => { for (const [kind, what, v] of sent) setSetting(db, what === 'model' ? modelKey(kind, r.mode, r.provider) : effortKey(kind, r.key), v); saveRoute(db, r.key); });
       return { to: `/settings?m=${moved ? 'ai_route' : 'ai_saved'}#ai` };
     })],
+    // Models for an API, by their names. What is built in or in .env stays. Removing one that is picked changes nothing about that choice: the AI pauses until another one is made.
+    ['POST', /^\/settings\/ai-models$/, onSettings((_, f) => tx(db, () => {
+      const key = apiIn(f), action = f.get('action'), model = (f.get('model') ?? '').trim(), p = ai.providers.find((x) => x.key === key && x.mode === 'api');
+      if (!p || (f.has('provider') && f.get('provider') !== p.provider) || !['add', 'remove'].includes(action)) throw new UserError('Pick an API provider from the list, and a model to add or remove. Subscription CLIs have their own models. Nothing was changed.');
+      if (p.reason) throw new UserError(`${p.label} cannot be used: ${p.reason}. Nothing was changed.`);
+      if (badApiModelName(p.provider, model)) throw new UserError(`That is not a model ID ${p.label} can use. Copy it as the provider writes it: 120 characters or less, without spaces${p.provider === 'gemini' ? ', only letters, digits, dots, dashes and underscores' : ''}. Nothing was changed.`);
+      const { models } = ai.route(key), has = models.find((m) => m.id === model), saved = ai.savedApiModels(p.provider), keep = (list) => setSetting(db, addedKey(p.provider), JSON.stringify(list));
+      if (action === 'add') {
+        if (!has && models.length >= ai.maxModels) throw new UserError(`The list is full: ${ai.maxModels} models in all, with the built-in ones and those from .env. Remove one first. Nothing was changed.`);
+        if (!has) keep([...saved, model]);
+      } else {
+        if (has && has.source !== 'settings') throw new UserError('That model is built in or comes from .env, so it cannot be removed here. Nothing was changed.');
+        if (!saved.includes(model)) throw new UserError('That model is not in the list any more. Nothing was changed.');
+        keep(saved.filter((m) => m !== model));
+      }
+      return { to: `/settings?route=${encodeURIComponent(key)}&m=${action === 'add' ? 'ai_model_added' : 'ai_model_removed'}#models` };
+    }), apiIn)],
     ['POST', /^\/settings\/calendar-token$/, () => { rotateIcsToken(db); return { to: '/settings?m=token' }; }],
 
     ['POST', /^\/clue$/, async (_, f) => { const r = await ideas.capture(optionalId(f, 'person_id'), t(f, 'text'), optionalId(f, 'occasion_id')); return { to: `/?m=${r.kind === 'clue' ? 'clue' : r.read ? 'gift' : 'unread'}` }; }],
@@ -195,7 +214,7 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
       const base = ai.route(q.get('route')) ?? ai.status, of = (kind) => { // what was picked before a look at the preview, as far as it goes with the provider
         const m = base.models.find((x) => x.id === q.get(`${kind}_model`)), level = q.get(`${kind}_effort`), at = m ?? base.models.find((x) => x.id === base[`${kind}Model`]);
         return { [`${kind}Model`]: at?.id, [`${kind}Effort`]: at?.efforts.includes(level) ? level : '' };
-      }, route = base.state === 'ready' ? ai.resolveRoute({ route: base.key, ...of('plan'), ...of('scout') }) : base;
+      }, both = { ...of('plan'), ...of('scout') }, route = both.planModel && both.scoutModel ? ai.resolveRoute({ route: base.key, ...both }) : base;
       const choice = { vibe: vibeOf(q), tier: tierOf(q), steer: t(q, 'steer', 400) || (/^\d{1,15}$/.test(like) ? research.likeSteer(p.id, Number(like)) : '') };
       return P.search({ p, o, ...choice, route, exact: q.has('exact'), when: nextDate(o, p.birthday), payload: research.preview(p.id, o.id, choice) });
     }],

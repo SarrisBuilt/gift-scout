@@ -2,21 +2,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createAi, readAiConfig } from '../src/ai.mjs';
+import { badApiModelName, createAi, readAiConfig } from '../src/ai.mjs';
+import { openDb } from '../src/db.mjs';
+import { createSpend } from '../src/pricing.mjs';
+import { PICKS } from '../src/validate.mjs';
 import { stub } from './cli-stubs.mjs';
-import { aiForm, fakeFetch, start, tempDir } from './helpers.mjs';
+import { aiForm, fakeFetch, gemini, reply, settled, start, tempDir, until } from './helpers.mjs';
 
 const CLIS = ['agy', 'claude', 'codex'], APIS = ['anthropic', 'openai', 'gemini', 'openai-compatible'], SEVEN = [...CLIS.map((p) => `subscription:${p}`), ...APIS.map((p) => `api:${p}`)];
 const A = { ANTHROPIC_API_KEY: 'a-key-123' }, O = { OPENAI_API_KEY: 'o-key-123' }, G = { GEMINI_API_KEY: 'g-key-123' }, LOCAL = { AI_BASE_URL: 'http://127.0.0.1:9/v1', AI_API_KEY: 'c-key-123', AI_MODEL: 'local-1' };
 const OUT = { agy: { auth: 'no json' }, claude: { auth: { loggedIn: false } }, codex: { auth: 'Not logged in', authExit: 1 } };
 const sets = (list) => (db) => { for (const [k, v] of Object.entries(list)) db.prepare('INSERT INTO setting (key, value) VALUES (?, ?)').run(k, v); };
 /** The app on stand-ins. out: the CLIs that are not signed in. nothing(): no question went anywhere. */
-async function using(t, { env = {}, out = [], saved = {} }, fn) {
-  const at = Object.fromEntries(CLIS.map((p) => [p, stub(tempDir(t), p, out.includes(p) ? OUT[p] : {})])), f = fakeFetch([]);
+async function using(t, { env = {}, out = [], saved = {}, answers = [] }, fn) {
+  const at = Object.fromEntries(CLIS.map((p) => [p, stub(tempDir(t), p, out.includes(p) ? OUT[p] : {})])), f = fakeFetch(answers);
   const a = await start({ env: { ...Object.fromEntries(CLIS.map((p) => [`${p.toUpperCase()}_BIN`, at[p].bin])), ...env }, fetchImpl: f, before: sets(saved) });
   const settings = () => Object.fromEntries(a.rows("SELECT key, value FROM setting WHERE key LIKE 'ai_%' ORDER BY key").map((r) => [r.key, r.value]));
   const nothing = () => assert.deepEqual([f.calls.length, ...CLIS.map((p) => at[p].runs().filter((r) => !r.acp).length + at[p].got().filter((m) => m.method === 'session/prompt').length)], [0, 0, 0, 0]);
-  try { await fn({ ...a, settings, nothing, page: async (path = '/settings') => { const r = await a.go(path); assert.equal(r.s, 200); return r.t; }, save: (b) => a.go('/settings/ai', b) }); } finally { a.stop(); }
+  try { await fn({ ...a, f, settings, nothing, page: async (path = '/settings') => { const r = await a.go(path); assert.equal(r.s, 200); return r.t; }, save: (b) => a.go('/settings/ai', b) }); } finally { a.stop(); }
 }
 const list = (page, name) => page.split(`name="${name}"`)[1].split('</select>')[0];
 /** [key, text, can it be picked, is it picked] of every provider in the list. */
@@ -104,4 +107,135 @@ test('one look: sentence case, the shared tokens in both themes, and nothing loa
   const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8'), [dark, light] = [':root,[data-theme="dark"]{', '\n[data-theme="light"]{'].map((s) => css.split(s)[1].split('\n}')[0]), names = (block) => [...block.matchAll(/(--[\w-]+):/g)].map((m) => m[1]);
   assert.ok(!/Bebas|uppercase|url\(["']?https?:|@import/i.test(css)); assert.match(dark, /--bg-0:oklch\(0\.145 0\.006 285\)/); assert.match(light, /--accent:oklch\(0\.50 0\.15 144\.5\)/); assert.deepEqual(names(dark).filter((n) => !['--sans', '--mono'].includes(n)), names(light));
   for (const [, used] of css.matchAll(/var\((--[\w-]+)\)/g)) assert.ok(names(dark).includes(used), used);
+});
+
+const OPEN = { ...G, ...O, ...A, ...LOCAL, AI_MODEL: '', COMPATIBLE_MODEL: 'local-1', AI_API_PROVIDERS: APIS.join(), AI_DEFAULT_ROUTE: 'api:gemini' };
+const change = (a, action, provider, model, more = {}) => a.go('/settings/ai-models', { action, provider, model, ...more }), added = (a, provider) => JSON.parse(a.settings()[`ai_api_models:${provider}`] ?? '[]');
+/** The block with the added models that the page shows, or null: [provider, models]. All the others are there for app.js, hidden. */
+const shown = (page) => { const open = page.split('<section data-models-of="').slice(1).map((x) => x.split('</section>')[0]).filter((x) => !/^[^>]* hidden>/.test(x)); assert.ok(open.length < 2); return open.length ? [open[0].split('"')[0], [...open[0].matchAll(/aria-label="Remove ([^"]+)"/g)].map((m) => m[1])] : null; };
+const ANSWERS = [['You plan', { angles: [1, 2, 3, 4].map((n) => ({ name: `Angle ${n}`, look_for: `thing ${n}`, where: '' })) }], ['You are a gift scout', { finds: [{ title: 'Brass lamp', url: 'https://shop.com/p/1', shop: 'Shop', price: 20, why: 'w', unusual: '', arrives_in_time: 'unknown', delivery_evidence: '' }] }], ['You choose', { picks: [{ id: 0, why: 'Fits', unusual: '', watch_out: '' }] }], ['You help', { message: 'And sizes?', done: false, updates: {}, suggested_past_gifts: [] }]];
+const answer = (system) => ANSWERS.find(([s]) => system.startsWith(s))[1], PERSON = "INSERT INTO person (id, name, budget_max) VALUES (1, 'Anna Example', 100); INSERT INTO occasion (id, person_id, kind) VALUES (1, 1, 'christmas'), (2, 1, 'valentines')";
+const asGemini = ({ body }) => gemini(answer(body.systemInstruction.parts[0].text)), modelIn = (c) => /\/v1beta\/models\/([^/:?#]+):generateContent$/.exec(c.url)[1];
+
+test('model IDs from a form: what each API may get, and for Gemini one plain part of an address', async () => {
+  for (const p of APIS) {
+    for (const good of ['gemini-2.5-pro', 'gpt-5.4', 'a', 'A_b.c-1', 'x'.repeat(120)]) assert.equal(badApiModelName(p, good), false, `${p} ${good}`);
+    for (const bad of ['', ' ', 'a b', ' a', 'a\n', 'a\tb', 'a\u00a0b', 'a\u0000b', 'a\u0007', 'a\u0085b', '-a', '--model', '..', 'a/../b', 'a..b', 'a?b', 'a#b', 'a%2Fb', 'a%3Ab', '%2e%2e', 'x'.repeat(121), null, undefined, 7, {}, ['a']]) assert.equal(badApiModelName(p, bad), true, `${p} ${JSON.stringify(bad)}`);
+    for (const own of ['anthropic/claude-opus-4-6', 'llama3.2-vision:11b', 'meta/llama-3:free']) assert.equal(badApiModelName(p, own), p === 'gemini', `${p} ${own}`);
+  }
+  for (const bad of ['.', 'models/x', 'x:generateContent', 'a\\b', 'a@b', 'a&b', 'mod\u00e9l', '<b>']) assert.equal(badApiModelName('gemini', bad), true, bad);
+  // .env takes more than a form does. What cannot be part of the address is still never sent.
+  const q = { kind: 'plan', name: 'picks', system: 'SYS', user: 'USER', schema: PICKS, maxTokens: 1000, timeoutMs: 5000 };
+  for (const [name, sent] of [['gemini-9.9_x', true], ['..', false], ['.', false], ['a/b', false], ['a%2Fb', false], ['a%3Ab', false], ['a:b', false], ['a\\b', false], ['a?b', false]]) {
+    const db = openDb(':memory:'), f = fakeFetch(() => gemini({ picks: [] })), ai = createAi({ config: readAiConfig({ ...G, GEMINI_MODEL: name }), spend: createSpend(db), fetchImpl: f });
+    if (sent) { await ai.ask(q); assert.equal(f.calls[0].url, `https://generativelanguage.googleapis.com/v1beta/models/${name}:generateContent`); } else await assert.rejects(ai.ask(q), { code: 'not_configured', message: /nothing was sent/ });
+    assert.deepEqual([f.calls.length, db.prepare('SELECT count(*) n FROM spend').get().n], sent ? [1, 1] : [0, 0], name);
+  }
+});
+test('a model added in Settings: kept, picked, used, and counted at the high price', async (t) => {
+  let kept; const id = 'gemini-2.5-pro';
+  await using(t, { env: G }, async (a) => {
+    assert.deepEqual(shown(await a.page()), ['api:gemini', []]); const r = await change(a, 'add', 'gemini', `  ${id} `); assert.deepEqual([r.s, r.to], [303, '/settings?route=api%3Agemini&m=ai_model_added#models']);
+    assert.match(await a.page(r.to.split('#')[0]), /role="status">Model added\./); assert.deepEqual(added(a, 'gemini'), [id]); assert.deepEqual(a.ai.status.models.at(-1), { id, label: id, efforts: ['default'], defaultEffort: 'default', source: 'settings' });
+    assert.equal((await a.save(aiForm('api:gemini', { plan_model: id, plan_effort: 'high', scout_model: id }))).s, 400); // no effort that nobody vouched for
+    assert.equal((await a.save(aiForm('api:gemini', { plan_model: id, plan_effort: 'default', scout_model: id, scout_effort: 'default' }))).s, 303); kept = a.settings(); a.nothing();
+  });
+  await using(t, { env: G, saved: kept, answers: asGemini }, async (a) => { // after a restart
+    const page = await a.page(); assert.deepEqual([shown(page), picked(page, 'plan_model'), picked(page, 'scout_model')], [['api:gemini', [id]], id, id]); a.db.exec(PERSON);
+    const r = await settled(a.db, Number(/\d+$/.exec((await a.go('/search/1', { action: 'run' })).to)[0])); assert.deepEqual([r.status, r.model], ['done', id], r.error); assert.equal((await a.go('/person/1/interview', { message: 'likes tea' })).s, 303);
+    assert.equal(a.f.calls.length, 7); assert.ok(a.f.calls.every((c) => modelIn(c) === id && !('thinkingConfig' in c.body.generationConfig)));
+    for (const s of a.rows("SELECT * FROM spend WHERE kind <> 'scout'")) { assert.equal(s.model, id); assert.ok(s.est_usd > (s.kind === 'profile' ? 0.15 : 0.3)); assert.ok(Math.abs(s.actual_usd - 0.02) < 1e-9); } // 1000 in at $10 and 200 out at $50 a million
+  });
+  // The guard: a high estimate stops it early, and 0 turns it off.
+  for (const [MONTHLY_BUDGET_USD, s, n] of [['0.1', 429, 0], ['0', 303, 1]]) await using(t, { env: { ...G, MONTHLY_BUDGET_USD }, saved: kept, answers: asGemini }, async (a) => { a.db.exec(PERSON); assert.equal((await a.go('/person/1/interview', { message: 'hi' })).s, s); assert.equal(a.f.calls.length, n); });
+  const chat = ({ body }) => reply({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(answer(body.messages[0].content)) } }], usage: { prompt_tokens: 1000, completion_tokens: 200 } });
+  await using(t, { env: LOCAL, answers: chat }, async (a) => {
+    a.db.exec(PERSON); for (const m of ['llama3.2-vision:11b', 'meta/llama-3:free']) assert.equal((await change(a, 'add', 'openai-compatible', m)).s, 303); const m = a.ai.status.models.find((x) => x.id === 'meta/llama-3:free'); assert.deepEqual([m.efforts, m.defaultEffort], [['default', 'low', 'medium', 'high', 'xhigh'], 'default']);
+    await a.save(aiForm('api:openai-compatible', { plan_model: m.id, scout_model: 'llama3.2-vision:11b', plan_effort: 'default', scout_effort: 'low' })); await a.go('/person/1/interview', { message: 'hi' }); assert.deepEqual([a.f.calls[0].body.model, 'reasoning_effort' in a.f.calls[0].body], [m.id, false]); assert.match(await a.page(), /MONTHLY_BUDGET_USD=0<\/code> turns the guard off/);
+  });
+});
+test('efforts of an added model: the ones we know, else those from .env, and never on a CLI', async (t) => {
+  await using(t, { env: { ...OPEN, GEMINI_CUSTOM_EFFORTS: 'low,high' }, saved: { 'ai_sub_enabled:claude': '1', 'ai_api_models:claude': '["custom-x"]', 'ai_api_models:openai': '["gpt-5.4"]', 'ai_api_models:gemini': '["gemini-2.5-pro"]', 'ai_api_models:anthropic': '["claude-opus-4-6"]' } }, async (a) => {
+    await a.page(); const of = (key) => a.ai.route(key).models.filter((m) => m.source === 'settings').map((m) => [m.id, m.efforts.join()]);
+    assert.deepEqual(['api:gemini', 'api:openai', 'api:anthropic', 'api:openai-compatible', 'subscription:claude'].map(of), [[['gemini-2.5-pro', 'default,low,high']], [['gpt-5.4', 'default']], [['claude-opus-4-6', 'default']], [], []]); assert.ok(!JSON.stringify(a.ai.route('subscription:claude').models).includes('custom-x'));
+  });
+  // Only what is a model name counts, whatever else got in there.
+  for (const [text, want] of [['not json', []], ['null', []], ['{"a":"b"}', []], ['"gemini-x"', []], ['[1,null,"","-x","a b","a/b","..",["y"],"ok","ok","gemini-3.8-flash"]', ['ok']]]) await using(t, { env: G, saved: { 'ai_api_models:gemini': text } }, async (a) => { assert.deepEqual(a.ai.status.models.filter((m) => m.source === 'settings').map((m) => m.id), want, text); assert.equal(a.ai.ready, true); assert.equal((await change(a, 'add', 'gemini', 'new-1')).s, 303); assert.ok(added(a, 'gemini').includes('new-1')); });
+});
+test('room for 50 models: one that is there already is fine, the next is not, and built-in and .env ones come first', async (t) => {
+  const many = (n, x = 'm') => Array.from({ length: n }, (_, i) => `${x}${i}`);
+  await using(t, { env: { ...G, GEMINI_MODELS: many(40).join() }, saved: { 'ai_api_models:gemini': JSON.stringify(many(7, 's')) } }, async (a) => {
+    const n = () => a.ai.status.models.length; assert.equal(n(), 49); assert.equal((await change(a, 'add', 'gemini', 's7')).s, 303); assert.equal(n(), 50); const full = a.settings();
+    for (const there of ['gemini-3.8-flash', 'm3', 's0', 's7']) { assert.equal((await change(a, 'add', 'gemini', there)).s, 303, there); assert.deepEqual(a.settings(), full); } const no = await change(a, 'add', 'gemini', 's8'); assert.equal(no.s, 400); assert.match(no.t, /role="alert">The list is full: 50 models/); assert.deepEqual(a.settings(), full);
+    for (const fixed of ['gemini-3.8-flash', 'm3']) { const r = await change(a, 'remove', 'gemini', fixed); assert.equal(r.s, 400); assert.match(r.t, /built in or comes from \.env/); } assert.deepEqual(a.settings(), full); assert.equal((await change(a, 'remove', 'gemini', 's0')).s, 303); assert.equal((await change(a, 'add', 'gemini', 's8')).s, 303);
+  });
+  // .env has grown since: its models win the names and the room. A picked one that no longer fits pauses the AI.
+  await using(t, { env: { ...G, GEMINI_MODELS: [...many(46), 's0'].join() }, saved: { 'ai_api_models:gemini': '["s0","s1","s2","gemini-3.8-flash"]', 'ai_plan_model:api:gemini': 's2' } }, async (a) => {
+    const { models, state, error } = a.ai.status; assert.equal(models.length, 50); assert.deepEqual(models.filter((m) => m.source === 'settings').map((m) => m.id), ['s1']); assert.deepEqual(['s0', 'gemini-3.8-flash'].map((id) => models.find((m) => m.id === id).source), ['env', 'catalog']); assert.deepEqual([state, /saved for planning is no longer on offer/.test(error)], ['unavailable', true]);
+    assert.equal((await change(a, 'remove', 'gemini', 's0')).s, 400); assert.equal((await change(a, 'add', 'gemini', 's2')).s, 400); assert.equal((await change(a, 'remove', 'gemini', 's2')).s, 303);
+  });
+});
+test('an added model the limit leaves no room for is still listed, says why, and can be removed', async (t) => {
+  const env = { ...OPEN, GEMINI_MODELS: [...Array.from({ length: 47 }, (_, i) => `m${i}`), 'now-env'].join() }, why = 'Currently unavailable: the 50-model limit is full.', saved = { ai_route: 'api:gemini', 'ai_api_models:gemini': '["now-env","gemini-3.8-flash","mine","other"]', 'ai_api_models:openai': '["gpt-5.4"]', 'ai_plan_model:api:gemini': 'mine', 'ai_scout_model:api:gemini': 'm1' };
+  const inScript = (page, key) => JSON.parse(/data-routes="([^"]*)"/.exec(page)[1].replaceAll('&quot;', '"')).find((r) => r.key === key).removable, block = (page, key) => page.split(`<section data-models-of="${key}"`)[1].split('</section>')[0];
+  await using(t, { env, saved }, async (a) => {
+    const paused = (page) => { assert.deepEqual([a.ai.status.models.length, a.ai.status.state, a.ai.status.planModel, a.ai.status.scoutModel], [50, 'unavailable', '', 'm1']); assert.deepEqual(headline(page), ['warn', 'Pick a model']); assert.equal(picked(page, 'plan_model'), ''); assert.ok(!list(page, 'plan_model').includes('"mine"')); };
+    const before = a.settings(), page = await a.page(); paused(page); assert.ok(a.ai.status.models.every((m) => m.source !== 'settings'));
+    assert.deepEqual(shown(page), ['api:gemini', ['mine', 'other']]); assert.equal(block(page, 'api:gemini').split(why).length - 1, 2); assert.deepEqual(inScript(page, 'api:gemini'), [{ id: 'mine', fits: false }, { id: 'other', fits: false }]);
+    assert.ok(!block(page, 'api:openai').includes(why)); assert.deepEqual(inScript(page, 'api:openai'), [{ id: 'gpt-5.4', fits: true }]); // there is room for this one
+    const row = block(page, 'api:gemini').split('<li>').find((x) => x.includes('value="mine"')), fields = Object.fromEntries([...row.matchAll(/type="hidden" name="(\w+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]])); assert.ok(row.includes('action="/settings/ai-models"') && row.includes(why)); assert.deepEqual(fields, { provider: 'gemini', action: 'remove', model: 'mine' });
+    const r = await a.go('/settings/ai-models', fields); assert.deepEqual([r.s, r.to], [303, '/settings?route=api%3Agemini&m=ai_model_removed#models']); assert.deepEqual(a.settings(), { ...before, 'ai_api_models:gemini': '["now-env","gemini-3.8-flash","other"]' });
+    const after = await a.page(r.to.split('#')[0]); paused(after); assert.deepEqual(shown(after), ['api:gemini', ['other']]); assert.deepEqual(inScript(after, 'api:gemini'), [{ id: 'other', fits: false }]); a.nothing();
+  });
+});
+test('adding and removing: only for an API in use, only whole requests, and a refusal changes nothing', async (t) => {
+  await using(t, { env: { ...G, ...O, AI_PROVIDER: 'gemini' }, saved: { 'ai_sub_enabled:claude': '1', 'ai_api_models:gemini': '["mine"]' } }, async (a) => {
+    await a.page(); const before = a.settings(), ok = { provider: 'gemini', action: 'add', model: 'new-1' };
+    for (const [body, why] of [...CLIS.map((provider) => [{ ...ok, provider }, /Pick an API provider/]), [{ ...ok, provider: 'openai' }, /OpenAI API cannot be used: excluded by \.env/], [{ ...ok, provider: 'anthropic' }, /Anthropic API cannot be used: not set in \.env/], [{ ...ok, provider: '__proto__' }, /Pick an API/], [{ ...ok, provider: '' }, /Pick an API/], [{ action: 'add', model: 'x' }, /Pick an API/], [{ ...ok, route: 'subscription:claude' }, /Pick an API/], [{ ...ok, route: 'api:openai' }, /Pick an API/],
+      [{ ...ok, action: 'drop' }, /Pick an API/], [{ provider: 'gemini', model: 'x' }, /Pick an API/], [{ provider: 'gemini', action: 'add' }, /not a model ID/], ...['', ' ', '<b>x</b>', 'a/b', '..', 'a%2Fb', '-x', 'x'.repeat(121)].map((model) => [{ ...ok, model }, /not a model ID Gemini API can use/]), [{ ...ok, action: 'remove', model: 'never-there' }, /not in the list any more/], [{ ...ok, action: 'remove', model: 'gemini-3.8-flash' }, /built in/]]) {
+      const r = await a.go('/settings/ai-models', body); assert.equal(r.s, 400, JSON.stringify(body)); assert.match(r.t, why); assert.match(r.t, /Nothing was changed\./); assert.ok(!r.t.includes('<b>x') && !r.t.includes('&lt;b&gt;x')); assert.deepEqual(a.settings(), before);
+    }
+    const json = { 'content-type': 'application/json', accept: 'application/json' }, no = await a.go('/settings/ai-models', '{"provider":"gemini","action":"add","model":["x"]}', json); assert.deepEqual([no.s, /not a model ID/.test(no.json().error)], [400, true]); assert.equal((await a.go('/settings/ai-models', ok, { origin: 'https://evil.com' })).s, 403); assert.equal((await a.go('/settings/ai-models')).s, 404); assert.deepEqual(a.settings(), before);
+    assert.equal((await a.go('/settings/ai-models', { route: 'api:gemini', action: 'add', model: 'by-route' })).s, 303); assert.deepEqual(added(a, 'gemini'), ['mine', 'by-route']); a.nothing();
+  });
+  await using(t, { env: { ...G, ...O } }, async (a) => { assert.match((await change(a, 'add', 'gemini', 'x')).t, /Gemini API cannot be used: needs a fix in \.env/); assert.deepEqual(a.settings(), {}); });
+  await using(t, { env: { ...G, APP_PASSWORD: 'long-enough-1' } }, async (a) => { assert.equal((await change(a, 'add', 'gemini', 'x')).to, '/login'); assert.deepEqual(a.settings(), {}); });
+});
+test('the block for added models goes with the provider on the page, and is not there for a CLI', async (t) => {
+  await using(t, { env: OPEN, saved: { 'ai_sub_enabled:claude': '1', 'ai_api_models:openai': '["gpt-5.4"]' } }, async (a) => {
+    const page = await a.page(), blocks = [...page.matchAll(/data-models-of="([^"]+)"/g)].map((m) => m[1]); assert.deepEqual(blocks, APIS.map((p) => `api:${p}`)); assert.deepEqual(shown(page), ['api:gemini', []]); assert.deepEqual(shown(await a.page('/settings?route=api%3Aopenai')), ['api:openai', ['gpt-5.4']]); assert.equal(shown(await a.page('/settings?route=subscription%3Aclaude')), null);
+    for (const example of ['gemini-2.5-pro', 'gpt-5.4', 'claude-opus-4-6', 'llama3.2-vision:11b']) assert.ok(page.includes(`maxlength="120" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${example}"`), example); assert.ok(page.indexOf('<div id="models">') > page.indexOf('data-route-save')); assert.match(page, /not your bill\./);
+    const r = await change(a, 'add', 'openai', 'a b'); assert.equal(r.s, 400); assert.deepEqual(shown(r.t), ['api:openai', ['gpt-5.4']]); assert.equal(picked(r.t, 'route'), 'api:openai'); // a refusal stays with the provider it was about
+    await a.save(aiForm('subscription:claude')); assert.equal(shown(await a.page()), null);
+  });
+  await using(t, {}, async (a) => assert.equal(shown(await a.page()), null));
+});
+test('a picked model that is removed stops everything that would use it, until another one is picked', async (t) => {
+  const own = { 'ai_api_models:gemini': '["mine","other"]' }, pick = (plan, scout) => ({ ...own, 'ai_plan_model:api:gemini': plan, 'ai_scout_model:api:gemini': scout });
+  for (const [plan, scout, what] of [['mine', 'gemini-3.8-flash', 'planning'], ['gemini-3.8-flash', 'mine', 'searching'], ['mine', 'mine', 'planning and searching']]) await using(t, { env: G, saved: pick(plan, scout), answers: asGemini }, async (a) => {
+    a.db.exec(PERSON); assert.equal(a.ai.ready, true); const r = await change(a, 'remove', 'gemini', 'mine'); assert.equal(r.to, '/settings?route=api%3Agemini&m=ai_model_removed#models'); assert.deepEqual(a.settings(), { ...pick(plan, scout), 'ai_api_models:gemini': '["other"]' });
+    const page = await a.page(); assert.ok(page.includes(`The model saved for ${what} is no longer on offer for Gemini API, so nothing is sent.`)); assert.deepEqual(headline(page), ['warn', 'Pick a model']); assert.deepEqual([picked(page, 'route'), picked(page, 'plan_model'), picked(page, 'scout_model')], ['api:gemini', plan === 'mine' ? '' : plan, scout === 'mine' ? '' : scout]); assert.match(page, /<option value="" selected disabled>Pick a model</);
+    for (const [path, body] of [['/person/1/interview', { message: 'hi' }], ['/search/1', { action: 'run' }], ['/search/1', { action: 'plan', plan_model: 'other', scout_model: 'other' }]]) assert.equal((await a.go(path, body)).s, 503, path); assert.match((await a.go('/search/1')).t, /AI is paused/); assert.ok(a.research.queueUpcoming(365).note); assert.equal(a.row('SELECT count(*) n FROM run').n, 0); a.nothing();
+    assert.equal((await a.save(aiForm('api:gemini', { plan_effort: 'default' }))).s, 400); assert.equal((await a.save(aiForm('api:gemini', { plan_model: 'mine', scout_model: 'other' }))).s, 400);
+    assert.equal((await a.save(aiForm('api:gemini', { plan_model: 'other', scout_model: 'other' }))).s, 303); assert.equal((await a.go('/person/1/interview', { message: 'hi' })).s, 303); assert.equal(modelIn(a.f.calls[0]), 'other');
+  });
+  // Picked for another provider: that one cannot be used for a search, and its list says so.
+  await using(t, { env: OPEN, saved: { 'ai_plan_model:api:openai': 'gone' } }, async (a) => { a.db.exec(PERSON); assert.equal(a.ai.ready, true); assert.equal((await a.go('/search/1', { action: 'run', route: 'api:openai' })).s, 400); const page = (await a.go('/search/1?route=api%3Aopenai')).t; assert.equal(picked(page, 'plan_model'), ''); assert.equal(picked((await a.go('/search/1?route=api%3Aopenai&plan_model=gpt-6.2-sol')).t, 'plan_model'), 'gpt-6.2-sol'); a.nothing(); });
+});
+test('a model that is removed while a search runs or waits: nothing more is sent to it, nor to another one', async (t) => {
+  const saved = { 'ai_api_models:gemini': '["mine"]', 'ai_plan_model:api:gemini': 'mine', 'ai_scout_model:api:gemini': 'mine' }, good = { plan_model: 'gemini-3.8-flash', scout_model: 'gemini-3.8-flash' }, idOf = (r) => Number(/\d+$/.exec(r.to)[0]), sent = (a) => [a.f.calls.length, a.row('SELECT count(*) n FROM spend').n];
+  let open; const shut = new Promise((r) => { open = r; });
+  await using(t, { env: G, saved, answers: async (c) => { await shut; return asGemini(c); } }, async (a) => {
+    a.db.exec(PERSON); const one = idOf(await a.go('/search/1', { action: 'run' })); await until(() => a.f.calls.length === 1); const two = idOf(await a.go('/search/2', { action: 'run' })); // the first waits for its plan, the second for its turn
+    assert.equal((await change(a, 'remove', 'gemini', 'mine')).s, 303); assert.equal((await a.save(aiForm('api:gemini', good))).s, 303); assert.equal(a.ai.ready, true); open();
+    const [x, y] = [await settled(a.db, one), await settled(a.db, two)]; assert.deepEqual([x.status, y.status], ['failed', 'failed']); assert.match(x.error, /no longer on offer for Gemini API, so nothing was sent/); assert.match(y.error, /no longer configured/); assert.deepEqual(sent(a), [1, 1]);
+  });
+  await using(t, { env: G, saved, answers: asGemini }, async (a) => { // approved after the removal
+    a.db.exec(PERSON); const id = idOf(await a.go('/search/1', { action: 'plan' })); assert.equal((await settled(a.db, id)).status, 'review'); await change(a, 'remove', 'gemini', 'mine'); await a.save(aiForm('api:gemini', good));
+    await a.go(`/run/${id}/scout`, { use_0: 'on', name_0: 'A', look_for_0: 'b' }); assert.equal((await settled(a.db, id)).status, 'failed'); assert.deepEqual(sent(a), [1, 1]);
+    for (const bad of [{ plan_model: 'mine' }, { scout_model: 'never-added' }]) assert.equal((await a.go('/search/2', { action: 'run', ...bad })).s, 400); assert.equal((await a.save(aiForm('api:gemini', { plan_model: 'never-added' }))).s, 400); assert.deepEqual(sent(a), [1, 1]);
+  });
+  // Between two requests of one question, and with a route that was taken before the removal.
+  const db = openDb(':memory:'); let list = '["mine"]'; const f = fakeFetch(() => { list = '[]'; return reply({ error: { message: 'response schema is unsupported with tools' } }, 400); }), ai = createAi({ config: readAiConfig(G), spend: createSpend(db), fetchImpl: f, savedModels: () => list, savedModel: () => 'mine' }), route = ai.status;
+  const ask = () => ai.ask({ kind: 'scout', name: 'picks', system: 'SYS', user: 'USER', schema: PICKS, web: true, maxTokens: 1000, timeoutMs: 5000, route }); for (let i = 0; i < 2; i++) { await assert.rejects(ask(), { code: 'not_configured', message: /no longer on offer/ }); assert.equal(f.calls.length, 1); }
 });

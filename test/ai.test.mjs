@@ -170,14 +170,15 @@ test('a stop or a deadline ends the question', async () => {
   const before = setup(KEYS.gemini, []); await assert.rejects(before.ask({ signal: AbortSignal.abort() }), { code: 'stopped' }); assert.equal(before.rows().length, 0);
 });
 
-test('both ways set up: a saved choice counts at once, a question keeps the route it was given, and a stale choice stays with its provider', async (t) => {
+test('both ways set up: a saved choice counts at once, a question keeps the route it was given, and a stale choice stops its provider', async (t) => {
   const db = openDb(':memory:'), rows = () => db.prepare('SELECT count(*) n FROM spend').get().n, fetchImpl = fakeFetch(() => gemini(GOOD)), cli = stub(tempDir(t), 'claude', { answers: [['SYS', GOOD]] }), saved = {}, asked = [];
   const ai = createAi({ config: readAiConfig({ ...KEYS.gemini, AI_SUB_PROVIDER: 'claude', CLAUDE_BIN: cli.bin }), spend: createSpend(db, { budgetUsd: 10 }), dataDir: tempDir(t), fetchImpl, savedMode: () => saved.mode ?? null, savedModel: (...of) => { asked.push(of.join(':')); return saved[of.join(':')] ?? null; } });
   const ask = (o) => ai.ask({ kind: 'plan', name: 'picks', system: 'SYS', user: 'USER', schema: PICKS, maxTokens: 1000, timeoutMs: 5000, ...o }), seen = () => [fetchImpl.calls.length, cli.runs().length, rows()], route = ai.status;
   assert.deepEqual(Object.keys(ai.modes), ['subscription', 'api']); assert.deepEqual([route.mode, route.provider, route.planModel, route.scoutModel, route.web], ['api', 'gemini', 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', true]); assert.ok(Object.isFrozen(route) && Object.isFrozen(route.models)); await ask(); assert.deepEqual(seen(), [1, 0, 1]);
   saved.mode = 'subscription'; saved['plan:subscription:claude'] = 'opus'; saved['scout:subscription:claude'] = 'haiku'; assert.deepEqual([ai.status.mode, ai.status.planModel, ai.status.scoutModel], ['subscription', 'opus', 'haiku']); await ask(); await ask({ kind: 'scout', web: true }); assert.deepEqual(seen(), [1, 2, 1]); assert.deepEqual(cli.runs().map((r) => r.args[r.args.indexOf('--model') + 1]), ['opus', 'haiku']);
   await ask({ route }); assert.deepEqual(seen(), [2, 2, 2]); assert.match(fetchImpl.calls[1].url, /gemini-3\.5-flash-lite/); // a search holds on to the one it began with
-  saved['plan:subscription:claude'] = 'gone-model'; saved['plan:api:gemini'] = 'sonnet'; assert.deepEqual([ai.status.mode, ai.status.provider, ai.status.planModel], ['subscription', 'claude', 'sonnet']); saved.mode = 'api'; assert.deepEqual([ai.status.mode, ai.status.planModel], ['api', 'gemini-3.5-flash-lite']);
+  saved['plan:subscription:claude'] = 'gone-model'; saved['plan:api:gemini'] = 'sonnet'; const stale = async (provider) => { assert.deepEqual([ai.status.provider, ai.status.state, ai.status.planModel], [provider, 'unavailable', '']); await assert.rejects(ask(), { code: 'not_configured', message: /The model saved for planning is no longer on offer for/ }); assert.deepEqual(seen(), [2, 2, 2]); };
+  await stale('claude'); saved.mode = 'api'; await stale('gemini');
   saved['plan:api:gemini'] = 'gemini-3.8-flash'; await ask(); assert.match(fetchImpl.calls[2].url, /gemini-3\.8-flash/); assert.equal(db.prepare('SELECT model FROM spend ORDER BY id DESC').get().model, 'gemini-3.8-flash'); assert.deepEqual([...new Set(asked)].sort(), ['plan:api:gemini', 'plan:subscription:claude', 'scout:api:gemini', 'scout:subscription:claude']);
 });
 test('a saved way that is gone from .env stops everything, and never becomes the other one', async (t) => {

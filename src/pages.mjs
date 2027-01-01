@@ -5,7 +5,7 @@ import { budgetOf } from './db.mjs';
 import { TIERS, VIBES } from './research.mjs';
 import { LABELS, KICKOFF, lastChanges } from './profiler.mjs';
 import { BOUGHT, HORIZON, MOVES, priceMove, spentOn } from './ideas.mjs';
-import { EFFORTS, NOT_CONFIGURED } from './ai.mjs';
+import { EFFORTS, NOT_CONFIGURED, effortsSetting } from './ai.mjs';
 import { AS_OF } from './pricing.mjs';
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -18,6 +18,8 @@ const RUN_STATE = { queued: 'Waiting', planning: 'Planning angles', review: 'Rev
 const BUSY = ['queued', 'planning', 'queued_scout', 'running'];
 /** What the effort levels are called on a page. */
 const LEVELS = { '': 'Automatic', default: 'Provider default', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
+/** An example of a model ID for each API. */
+const MODEL_ID = { gemini: 'gemini-2.5-pro', openai: 'gpt-5.4', anthropic: 'claude-opus-4-6', 'openai-compatible': 'llama3.2-vision:11b' };
 const REJECTS = ['Too cheap', 'Too generic', 'Wrong style', 'Already has similar', 'Too weird'];
 
 /** ai.status is read on every page, never kept: Settings can change it while the server runs. */
@@ -45,10 +47,11 @@ ${nav && html`<nav aria-label="Main">${tab('/', 'Home')}${tab('/saved', 'Tracker
   /**
    * A model and its effort for one kind of work. The effort list has every level any of the models knows, so that it works without scripts too: the server
    * refuses a pair that does not go together. app.js, from data-routes, leaves only those of the chosen model. Nothing is shown where there is nothing to choose.
+   * A model that was picked and is no longer there leaves the list without a choice, never with another one.
    */
   function modelSelect(kind, label, { models = [], ...route }) {
     const now = route[`${kind}Model`], level = route[`${kind}Effort`], levels = EFFORTS.filter((e) => models.some((m) => m.efforts.includes(e)));
-    return html`<div class="pair"><label>${label} model<select name="${kind}_model" ${!models.length && html`disabled`}>${models.map((m) => html`<option value="${m.id}" ${m.id === now && html`selected`}>${m.label}</option>`)}</select></label>
+    return html`<div class="pair"><label>${label} model<select name="${kind}_model" ${!models.length && html`disabled`}>${models.length > 0 && !now && html`<option value="" selected disabled>Pick a model</option>`}${models.map((m) => html`<option value="${m.id}" ${m.id === now && html`selected`}>${m.label}</option>`)}</select></label>
 <label ${levels.length < 2 && html`hidden`}>${label} effort<select name="${kind}_effort" ${!levels.length && html`disabled`}><option value="" ${!level && html`selected`}>${LEVELS['']}</option>${levels.map((e) => html`<option value="${e}" ${e === level && html`selected`}>${LEVELS[e]}</option>`)}</select></label></div>`;
   }
   const modelRows = (route) => [modelSelect('plan', 'Planning', route ?? {}), modelSelect('scout', 'Searching', route ?? {})];
@@ -66,8 +69,10 @@ ${nav && html`<nav aria-label="Main">${tab('/', 'Home')}${tab('/saved', 'Tracker
     return html`<div class="inline"><label class="grow">${label}<select name="route" ${all && html`required`} data-route-select>${!now?.key && html`<option value="" disabled selected>Pick a provider</option>`}${group('subscription', 'Subscription')}${group('api', 'API key or own server')}</select></label>
 <button class="link" formmethod="get" ${exact ? html`name="exact" value="1"` : html`formaction="/settings"`} formnovalidate data-route-load>${load}</button></div>`;
   }
+  /** The models added in Settings for one API, as they are saved and not as the list above has them: one that the limit leaves no room for can still be removed. What is built in or in .env by now is theirs. fits: is it on offer? */
+  const removable = ({ mode, provider, models }) => (mode !== 'api' ? [] : ai.savedApiModels(provider).map((id) => ({ id, source: models.find((m) => m.id === id)?.source })).filter((m) => !m.source || m.source === 'settings').map(({ id, source }) => ({ id, fits: !!source })));
   /** What app.js needs to know to fit the lists above to each other. Nothing in here is secret. */
-  const forScript = (routes) => JSON.stringify(routes.map((r) => ({ key: r.key, label: r.label, note: billing(r), planModel: r.planModel, planEffort: r.planEffort, scoutModel: r.scoutModel, scoutEffort: r.scoutEffort, models: r.models })));
+  const forScript = (routes, more = () => ({})) => JSON.stringify(routes.map((r) => ({ key: r.key, label: r.label, note: billing(r), planModel: r.planModel, planEffort: r.planEffort, scoutModel: r.scoutModel, scoutEffort: r.scoutEffort, models: r.models, ...more(r) })));
   const dollars = (name, label, value) => html`<label>${label} (${currency})<input type="number" name="${name}" min="1" max="100000" step="1" inputmode="numeric" value="${value ?? ''}"></label>`;
   const removed = (what, rows, line) => rows.length > 0 && html`<details><summary>Removed ${what} (${rows.length})</summary><ul class="plain">${rows.map(line)}</ul></details>`;
   const occasionSelect = (rows, { withPerson = false } = {}) => html`<label>Occasion<select name="occasion_id" ${withPerson && html`data-occasions`}><option value="">Any time</option>${rows.map(({ o, when }) => html`<option value="${o.id}" data-person="${o.person_id}">${withPerson && `${o.person_name}: `}${occName(o)}${when && `, ${pretty(when)}`}</option>`)}</select></label>`;
@@ -276,20 +281,26 @@ ${list.length ? cards(list) : html`<p class="empty">Nothing here yet. Save a gif
   /** What .env has for each API. Never the key itself. */
   const aiApis = () => html`<h3>API keys &amp; local servers</h3><ul class="surface-raised rows">${ai.providers.filter((p) => p.mode === 'api').map(({ label, state, note }) => html`<li><span class="who"><strong class="${state === 'configured' ? '' : 'faint'}">${label}</strong> ${badge(API_BADGE[state])}</span>${note && html`<p class="fine">${note}</p>`}</li>`)}</ul>
 <p class="fine">These come from <code>.env</code>. Restart Gift Scout after a change. Their connection is not tested here, and a key is never shown.</p>`;
-  /** One form for everything: who runs the AI, and a model with its effort for each kind of work. Nothing is picked while the AI is paused, because the provider decides who pays. pick: see settingsPage. */
+  /** One form for everything: who runs the AI, and a model with its effort for each kind of work. Nothing is picked while no provider is, because the provider decides who pays. pick: see settingsPage. */
   function aiForm(pick) {
-    const open = openRoutes(), now = pick ?? (ai.ready ? ai.status : null);
-    return html`<form method="post" action="/settings/ai" class="stack" data-slow="Saving" data-routes="${forScript(open)}" data-levels="${JSON.stringify(LEVELS)}"><input type="hidden" name="models_for" value="${now?.key ?? ''}">${providerSelect('Active provider', now, { all: true, load: 'Show its models' })}
+    const open = openRoutes(), now = pick ?? (ai.status.key ? ai.status : null); // also while only its model is missing
+    return html`<form method="post" action="/settings/ai" class="stack" data-slow="Saving" data-routes="${forScript(open, (r) => ({ removable: removable(r) }))}" data-levels="${JSON.stringify(LEVELS)}"><input type="hidden" name="models_for" value="${now?.key ?? ''}">${providerSelect('Active provider', now, { all: true, load: 'Show its models' })}
 ${!open.length && html`<p>None can be picked yet. Turn on a connected subscription CLI, or set up an API provider.</p>`}<p data-route-note aria-live="polite">${now && billing(now)}</p>
 <div class="stack" data-route-models ${!now && html`hidden`}>${modelRows(now)}</div>
 <div class="actions"><button class="btn primary" data-route-save ${!open.length && html`disabled`}>Save</button></div></form>
-<p class="fine">Planning also chooses the gifts and runs the profile chat. What you save counts from the next chat turn or search on. A search that is running, waiting or in review finishes on what it started with, unless you turn that off. More effort takes longer and uses more of your plan or budget. To add models to a list, set <code>AGY_MODELS</code>, <code>CLAUDE_MODELS</code>, <code>GEMINI_MODELS</code> and the like in <code>.env</code>.</p>`;
+<p class="fine">Planning also chooses the gifts and runs the profile chat. What you save counts from the next chat turn or search on. A search that is running, waiting or in review finishes on what it started with, unless you turn that off or remove its model. More effort takes longer and uses more of your plan or budget. Models for an API can be added under Custom API models when it is the active provider above, or in <code>.env</code>. For a subscription CLI, set <code>AGY_MODELS</code>, <code>CLAUDE_MODELS</code> or <code>CODEX_MODELS</code> in <code>.env</code>.</p>
+${customModels(open, now)}`;
   }
+  /** Models added by their ID, for the API that the form above shows. Forms of their own, one block for each API: app.js shows the one that goes with the list, and without scripts it is the one the page was loaded with. */
+  const customModels = (open, now) => html`<div id="models">${open.filter((r) => r.mode === 'api').map((r) => { const { key, provider, label } = r, added = removable(r), own = html`<input type="hidden" name="provider" value="${provider}">`; return html`<section data-models-of="${key}" aria-label="Custom API models for ${label}" ${key !== now?.key && html`hidden`}><h3>Custom API models</h3>
+<form method="post" action="/settings/ai-models" class="inline" data-slow="Adding">${own}<input type="hidden" name="action" value="add"><label class="grow">Add a model by its ID<input name="model" required maxlength="120" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${MODEL_ID[provider]}"></label><button class="btn">Add</button></form>
+${added.length > 0 && html`<ul class="surface-raised rows">${added.map((m) => html`<li><form method="post" action="/settings/ai-models" class="row">${own}<input type="hidden" name="action" value="remove"><input type="hidden" name="model" value="${m.id}"><span class="who data">${m.id}</span><button class="link danger" aria-label="Remove ${m.id}">Remove</button></form>${!m.fits && html`<p class="fine">Currently unavailable: the ${ai.maxModels}-model limit is full.</p>`}</li>`)}</ul>`}
+<p class="fine">For ${label}. Whether it has that model is only known once it is asked. A model without a known price counts at a high estimate under <code>MONTHLY_BUDGET_USD</code>: a guard on this computer, not your bill.${provider === 'openai-compatible' ? html` If your server is free, <code>MONTHLY_BUDGET_USD=0</code> turns the guard off.` : ''} An unknown model starts at Provider default${provider === 'openai-compatible' ? html`; the other efforts only work if your server knows them. <code>${effortsSetting(provider)}</code> in <code>.env</code> can say which.` : html`, and has no other effort unless <code>${effortsSetting(provider)}</code> in <code>.env</code> names them.`}</p></section>`; })}</div>`;
   const aiState = ({ state, error }) => (state === 'disabled' ? html`<p><strong>AI is not set up yet.</strong> Clues, links, prices, the tracker and the calendar all work without it. To plan and search with AI, turn on a connected subscription below, or set up your own API key or a local server such as Ollama.</p>`
     : state !== 'ready' && html`<p class="watch" role="alert"><strong>${state === 'invalid' ? 'AI is off until this is corrected.' : 'AI is paused.'}</strong> ${error}</p>`);
 
   const settings = ({ used, feedUrl, signOut, flash, pick, err }) => layout('Settings', html`<h1>Settings</h1>${err && html`<p class="err" role="alert">${err}</p>`}
-<section class="surface-card ai" id="ai" aria-labelledby="ai-title"><div class="head"><h2 id="ai-title">AI provider</h2>${badge(BADGE[ai.status.state])}</div>${aiState(ai.status)}${aiSubs()}${aiApis()}${aiForm(pick)}</section>
+<section class="surface-card ai" id="ai" aria-labelledby="ai-title"><div class="head"><h2 id="ai-title">AI provider</h2>${badge(ai.status.key && !ai.ready ? ['Pick a model', 'warn'] : BADGE[ai.status.state])}</div>${aiState(ai.status)}${aiSubs()}${aiApis()}${aiForm(pick)}</section>
 <section class="surface-card"><h2>Estimated this month</h2>${config.monthlyBudgetUsd > 0 ? html`<div class="bar"><progress max="${config.monthlyBudgetUsd}" value="${Math.min(used, config.monthlyBudgetUsd)}" aria-label="Estimated AI spend this month"></progress><span class="data">$${used.toFixed(2)} of $${config.monthlyBudgetUsd}</span></div>` : html`<p class="data">$${used.toFixed(2)}, no limit set</p>`}
 <p class="fine">A careful estimate made on this computer from public prices of ${AS_OF}, not a bill. It stops new API calls at <code>MONTHLY_BUDGET_USD</code>. Set a hard limit with your provider too.${ai.routes.some((r) => r.mode === 'subscription') && ' What runs on your subscription is not counted here.'}</p></section>
 <section class="surface-card"><h2>Calendar feed</h2><p>Subscribe to this link in Apple Calendar, Google Calendar or Outlook to see every occasion, with reminders 14 and 3 days before. It never mentions a gift.</p><label>Private link<input readonly value="${feedUrl}" data-copy></label>

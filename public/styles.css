@@ -121,8 +121,8 @@ progress::-webkit-progress-bar{background:var(--bg-3)}progress::-webkit-progress
 .rows{margin:8px 0}.rows>li{padding:10px 14px}.rows>li+li{border-top:1px solid var(--line)}.rows strong{font-weight:500}.rows .fine{margin:4px 0 0}
 .row{display:flex;align-items:center;gap:12px}.who{display:flex;flex:1;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0}.onoff{width:26px;text-align:right;font-size:13px;font-weight:500;color:var(--text-3)}
 /* After a save or a switch the page comes back here: what it says on top stays in view. */
-#ai,#subs{scroll-margin-top:20rem}
-.ai{color:var(--text-2);font-size:14px}.ai h2,.ai h3{color:var(--text-1)}.ai .head{margin-top:0}.ai .head+.head{margin-top:14px}.ai h3:not(:first-child){margin-top:20px}.ai .head h3{margin:0}.ai strong:not(.faint){color:var(--text-1)}.ai .rows .badge:not(.ok,.warn){color:var(--text-3)}.ai>p:has(+.head){margin-bottom:16px}.ai>form.stack{margin-top:20px}.ai .watch strong{color:inherit}.ai .inline label{max-width:24rem}
+#ai,#subs,#models{scroll-margin-top:20rem}
+.ai{color:var(--text-2);font-size:14px}.ai h2,.ai h3{color:var(--text-1)}.ai .head{margin-top:0}.ai .head+.head{margin-top:14px}.ai h3:not(:first-child){margin-top:20px}.ai .head h3{margin:0}.ai strong:not(.faint){color:var(--text-1)}.ai .rows .badge:not(.ok,.warn){color:var(--text-3)}.ai>p:has(+.head){margin-bottom:16px}.ai>form.stack{margin-top:20px}.ai .watch strong{color:inherit}.ai .inline label{max-width:24rem}#models h3{margin-top:20px}#models .row{min-height:40px}#models .who{overflow-wrap:anywhere}
 
 .capture{border-color:var(--accent-line)}
 .capture form{display:grid;gap:12px;grid-template-columns:minmax(120px,1fr) 3fr minmax(150px,1.3fr) auto;align-items:end}

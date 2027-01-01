@@ -2,7 +2,6 @@
 
 **A private, self-hosted gift list that remembers the hints, finds real gifts and checks every price.**
 
-[![Live Site](https://img.shields.io/badge/Site-giftscout.sarrisbuilt.com-92E393)](https://giftscout.sarrisbuilt.com/)
 [![Node >= 24](https://img.shields.io/badge/Node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
 [![Zero npm dependencies](https://img.shields.io/badge/npm%20dependencies-0-1E7E28)](#development-and-tests)
 [![Docker ready](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)](#run-with-docker)
@@ -11,8 +10,6 @@
 Someone mentions in March that their gloves have a hole. Gift Scout still knows in December. It keeps people, hints, dates, sizes, budgets and hiding spots in one SQLite file on your own machine. Add an AI key, or use a subscription you already have, if you want a scout that searches the web for you. It never buys anything.
 
 ![Gift Scout mobile interface: clues, occasions and budgets, a saved gift with a verified price and a hiding spot, and the scout's search angles in review](docs/images/ui-strip.jpg)
-
-See what it does, with a small demo, at **[giftscout.sarrisbuilt.com](https://giftscout.sarrisbuilt.com/)**.
 
 ## What it does
 
@@ -173,6 +170,13 @@ AI_DEFAULT_ROUTE=subscription:claude
 
 Settings has one list for planning, which also chooses the gifts and runs the profile chat, and one for searching. Next to each is the effort: how hard the model thinks. Each provider keeps its own choice. `AI_MODELS` (for an API) and `AI_SUB_MODELS` (for the CLI) add models to the lists, up to 50 in all. So does the provider's own setting, such as `GEMINI_MODELS`, which also works with several. **Model for this search** on the search page picks others for one search only.
 
+**Custom API models** in Settings adds a model to an API by its ID, without `.env` and without a restart. Pick the API under **Active provider**, type the ID as the provider writes it (`gemini-2.5-pro`, `llama3.2-vision:11b`), and press **Add**. It is then in the lists. **Remove** takes it out again.
+
+- This is for APIs and your own server. A subscription CLI has its own models.
+- Gift Scout does not ask the provider whether it has that model. If it does not, the first question ends with its message.
+- Models that are built in or come from `.env` cannot be removed there, and they count first towards the 50.
+- **A model that is picked and then goes away is never replaced.** The AI pauses until you pick another one in Settings. A search that waits, or has questions left to ask, sends nothing more to that model. A request that is already on its way is not called back.
+
 | Provider | Models on offer | Effort |
 |---|---|---|
 | Antigravity | every Gemini model your plan lists, except Orchestrator | part of the name, such as `Gemini Neon (High)` |
@@ -184,7 +188,7 @@ Settings has one list for planning, which also chooses the gifts and runs the pr
 | OpenAI-compatible server | the ones you name | `low` to `xhigh`, if the server knows `reasoning_effort` |
 
 - Every model with an effort also has `default`: nothing about it is sent, and the provider decides. With an API key that is the start.
-- A model you add yourself has only `default`, because Gift Scout does not guess what it can do. List its levels in `AI_CUSTOM_EFFORTS` (or `AI_SUB_CUSTOM_EFFORTS`, or `CODEX_CUSTOM_EFFORTS` and the like), such as `low,medium,high`. Full Claude names, such as `claude-opus-5-6`, are known.
+- A model you add yourself, in Settings or in `.env`, has only `default`, because Gift Scout does not guess what it can do. On your own server it has the levels in the table, and starts at `default`. List its levels in `AI_CUSTOM_EFFORTS` (or `AI_SUB_CUSTOM_EFFORTS`, or `CODEX_CUSTOM_EFFORTS` and the like), such as `low,medium,high`. Full Claude names, such as `claude-opus-5-6`, are known.
 - From `high` up, answers get more room and more time, because thinking counts as output. On an API key the monthly limit reserves more for them.
 - `AI_EFFORT` in `.env` sets it for the API, `AI_SUB_EFFORT` for the CLI, `CLAUDE_EFFORT` and the like for one provider.
 - Without a CLI in `.env`, the `AI_SUB_` settings are for the one you turn on in Settings, and without an API the `AI_` ones are too. A model or effort that belongs to another CLI is left out, and the provider's own settings come first.
@@ -199,7 +203,7 @@ You pay the provider directly. One search is one planning call, up to four web s
 - Before every request it reserves a high estimate: the full answer, a generous allowance for search results, and five web searches.
 - When the answer says what was used, that replaces the reservation, whether it is lower or higher. If the answer never comes, or the app crashes, the reservation stays.
 - OpenAI and Anthropic are told to stop at five searches. **Gemini has no such setting:** Google decides how many searches a request makes, so one request can cost more than was reserved. The next ones are then stopped sooner.
-- Models that are not in the price table in `src/pricing.mjs` count at a high price. For a free local model, set `MONTHLY_BUDGET_USD=0`.
+- Models that are not in the price table in `src/pricing.mjs`, such as most of those you add in Settings, count at a high price: $10 for a million tokens in and $50 for a million out. That is a guess on the safe side, not what the provider charges, so the limit may stop you early. For a free local model, set `MONTHLY_BUDGET_USD=0`.
 
 **It is a conservative guard based on local estimates, not a cap on your bill.** It cannot see other uses of the key, and providers change prices. Set a hard limit with your provider as well.
 
@@ -278,7 +282,7 @@ Real environment variables always win over `.env`. Put values with spaces, `#` o
 | `AI_OUTPUT_MODE` | `auto` | For that server: `auto`, `json_schema`, `json_object` or `prompt`. |
 | `AI_MODEL` | per provider | One model for everything `AI_PROVIDER` does. |
 | `AI_PLAN_MODEL`, `AI_SCOUT_MODEL` | per provider | A model for planning, choosing and chat, and one for searching. |
-| `AI_MODELS` | empty | More models to choose from in Settings, separated by commas. |
+| `AI_MODELS` | empty | More models to choose from in Settings, separated by commas. For an API, Settings can add them too. |
 | `AI_EFFORT` | per model | How hard the model thinks, see [Choosing a model and its effort](#choosing-a-model-and-its-effort). `default` sends nothing. |
 | `AI_CUSTOM_EFFORTS` | `default` | The levels of models Gift Scout does not know, separated by commas. |
 | `AI_SUB_PROVIDER` | empty | `agy`, `claude` or `codex` next to an API key. The switch in Settings wins over it. |

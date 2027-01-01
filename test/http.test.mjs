@@ -255,7 +255,7 @@ test('Settings: a model per kind of work, kept apart per way and provider, and o
     const id = await anna(a); await a.go(`/person/${id}/interview`, { message: 'hi' }); assert.match(f.calls[0].url, /gemini-3\.8-flash:/); assert.equal(a.row('SELECT model FROM spend').model, 'gemini-3.8-flash');
     await a.go('/settings/ai-mode', { mode: 'subscription' }); assert.deepEqual(await chosen(), ['Gemini Helium (High)', 'Gemini Helium (High)']); await set(aiForm('subscription:agy', { plan_model: 'Gemini Neon (High)' })); assert.deepEqual(await chosen(), ['Gemini Neon (High)', 'Gemini Helium (High)']); assert.equal(rows()['ai_plan_model:subscription:agy'], 'Gemini Neon (High)');
     await a.go(`/person/${id}/interview`, { message: 'hates mugs' }); assert.equal(cli.got().find((m) => m.method === 'session/set_model').params.modelId, 'gemini-neon-high'); assert.equal(f.calls.length, 1);
-    a.db.exec("UPDATE setting SET value = 'gone' WHERE key = 'ai_plan_model:subscription:agy'"); assert.deepEqual(await chosen(), ['Gemini Helium (High)', 'Gemini Helium (High)']); assert.equal(a.ai.status.mode, 'subscription');
+    a.db.exec("UPDATE setting SET value = 'gone' WHERE key = 'ai_plan_model:subscription:agy'"); assert.deepEqual(await chosen(), ['', 'Gemini Helium (High)']); assert.deepEqual([a.ai.status.mode, a.ai.ready], ['subscription', false]); assert.equal((await a.go(`/person/${id}/interview`, { message: 'hi' })).s, 503); // never another one in its place
   })();
   await using({}, async (a) => { assert.match((await a.go('/settings')).t, /data-route-save disabled>Save</); assert.equal((await a.go('/settings/ai', aiForm('', { plan_model: 'x' }))).s, 400); })();
 });
