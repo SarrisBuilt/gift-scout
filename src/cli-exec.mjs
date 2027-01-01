@@ -325,9 +325,9 @@ async function discard(jobDir) {
   let at = jobDir;
   for (let i = 1; ; i++) {
     try { if (!at.endsWith(FREE)) { renameSync(at, `${at}${FREE}`); at += FREE; } rmSync(at, { recursive: true, force: true, maxRetries: 3 }); return; } catch (e) {
-      if (e.code === 'ENOENT') return; if (!IN_USE.includes(e.code)) throw e; if (i === 5) return;
+      if (e.code === 'ENOENT') return; if (!IN_USE.includes(e.code)) throw e; if (i === 10) return;
     }
-    await sleep(100 * i); // a virus scanner lets go again
+    await sleep(Math.min(500, 100 * i)); // a virus scanner lets go again, on a busy machine only after seconds
   }
 }
 /**

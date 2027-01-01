@@ -235,9 +235,12 @@ test('a tool that is not allowed ends the run at once', async (t) => {
     ['agy', agy('run_command', 'in_progress')], ['agy', agy('read_file', 'completed', 'tool_call_update')], ['agy', agy(undefined, 'completed')], ['agy', agy('read_url_content', 'something_new')],
     ['agy', { stay: true, updates: [{ sessionUpdate: 'tool_call', toolCallId: 't', status: 'pending', name: 'run_command' }, { sessionUpdate: 'tool_call_update', toolCallId: 't', status: 'completed', name: 'search_web' }] }]];
   const searches = [['claude', claude('WebSearch')], ['codex', codex('web_search')], ['agy', agy('search_web', 'in_progress')]];
-  await Promise.all([...both.flatMap(([who, play]) => [[who, play, false], [who, play, true]]), ...searches.map(([who, play]) => [who, play, false])].map(async ([who, play, web]) => {
-    const a = setup(t, who, play), e = await failure(a.ask({ web, signal: AbortSignal.timeout(8000 * SLOW) })); assert.match(e.message, /tried to use a tool/, JSON.stringify([who, play, web])); a.clean();
-  }));
+  const cases = [...both.flatMap(([who, play]) => [[who, play, false], [who, play, true]]), ...searches.map(([who, play]) => [who, play, false])].values(); let done = 0;
+  await Promise.all(Array.from({ length: 4 }, async () => { // four at a time: all at once is more than a small Windows machine can clear away in time
+    for (const [who, play, web] of cases) {
+      const a = setup(t, who, play), e = await failure(a.ask({ web, signal: AbortSignal.timeout(8000 * SLOW) })); assert.match(e.message, /tried to use a tool/, JSON.stringify([who, play, web])); a.clean(); done++;
+    }
+  })); assert.equal(done, 29);
 });
 test('during a search, the search itself is fine, and so is a tool that was refused', async (t) => {
   const c = setup(t, 'claude', { lines: [{ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'WebSearch', input: { query: 'q' } }] } }, { type: 'result', is_error: false, result: JSON.stringify(GOOD) }] }); assert.deepEqual((await c.ask({ web: true })).data, GOOD); c.clean();

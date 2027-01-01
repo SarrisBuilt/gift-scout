@@ -11,7 +11,6 @@
   --accent-ink: #081709;
   --warn: #f59e0b;
 
-  --display: 'Bebas Neue', Impact, 'Arial Narrow', sans-serif;
   --body: 'Inter', system-ui, -apple-system, sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, monospace;
 
@@ -141,8 +140,8 @@ code {
 .title {
   max-width: 20ch;
   margin-top: 14px;
-  font: 400 clamp(2.5rem, 5.4vw, 4.25rem)/.98 var(--display);
-  letter-spacing: .01em;
+  font: 700 clamp(1.875rem, 4vw, 3rem)/1.1 var(--body);
+  letter-spacing: -.025em;
   text-wrap: balance;
 }
 
@@ -218,8 +217,8 @@ code {
   min-height: 44px;
   margin-right: auto;
   color: var(--ink);
-  font: 400 1.5rem/1 var(--display);
-  letter-spacing: .04em;
+  font: 700 1.1875rem/1 var(--body);
+  letter-spacing: -.025em;
   text-decoration: none;
   white-space: nowrap;
 }
@@ -229,9 +228,6 @@ code {
   height: 32px;
 }
 
-.brand span {
-  padding-top: 3px;
-}
 
 .site-nav {
   display: none;
@@ -284,8 +280,8 @@ code {
 
 .hero h1 {
   margin-top: 18px;
-  font: 400 clamp(3rem, 15vw, 6rem)/.92 var(--display);
-  letter-spacing: .005em;
+  font: 700 clamp(2.25rem, 10.5vw, 4rem)/1.05 var(--body);
+  letter-spacing: -.025em;
   text-wrap: balance;
 }
 
@@ -557,8 +553,8 @@ code {
 
 .plan-total {
   color: var(--accent);
-  font: 400 2.5rem/1 var(--display);
-  letter-spacing: .02em;
+  font: 700 2rem/1 var(--body);
+  letter-spacing: -.025em;
 }
 
 .plan-bar {
@@ -663,8 +659,8 @@ code {
 .outbound h2 {
   padding-bottom: 12px;
   border-bottom: 1px solid var(--accent-ink);
-  font: 400 1.5rem/1.05 var(--display);
-  letter-spacing: .02em;
+  font: 700 1.1875rem/1.25 var(--body);
+  letter-spacing: -.025em;
 }
 
 .outbound pre {
@@ -1113,7 +1109,7 @@ code {
     gap: 48px clamp(40px, 5vw, 76px);
   }
   .hero-intro { padding-top: 24px; }
-  .hero h1 { font-size: clamp(4rem, 7.2vw, 6.5rem); }
+  .hero h1 { font-size: clamp(2.75rem, 5vw, 4rem); }
   .proof { grid-area: 2 / 1; align-self: start; }
 
   .exhibit {
@@ -1130,7 +1126,7 @@ code {
 
   .pricing-grid { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 64px; margin-top: 52px; }
   .quick-grid { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 64px; }
-  .quick-head .title { font-size: clamp(2.75rem, 4.4vw, 3.75rem); }
+  .quick-head .title { font-size: clamp(2rem, 3.2vw, 2.625rem); }
   .privacy-grid { gap: 48px; }
 }
 
