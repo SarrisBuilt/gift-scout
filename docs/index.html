@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gift Scout: remember the hint, find the gift</title>
+<meta name="description" content="A private, self-hosted gift list that remembers the hints, tracks budgets and hiding spots, and re-checks prices. Works without AI, or with any provider you choose. Open source, MIT License.">
+<meta name="theme-color" content="#0a0a0d">
+<meta name="color-scheme" content="dark">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://giftscout.sarrisbuilt.com/">
+<meta property="og:title" content="Gift Scout: remember the hint, find the gift">
+<meta property="og:description" content="A private, self-hosted gift list that remembers the hints, tracks budgets and hiding spots, and re-checks prices. Works without AI, or with any provider you choose.">
+<meta property="og:image" content="https://giftscout.sarrisbuilt.com/images/ui-strip.jpg">
+<meta property="og:image:width" content="2560">
+<meta property="og:image:height" content="1440">
+<meta property="og:image:alt" content="Three Gift Scout phone screens: clues, occasions and budgets, a saved gift with a verified price, and the scout's search angles in review.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://giftscout.sarrisbuilt.com/">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bebas+Neue&amp;family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="./styles.css">
+<noscript><style>.panel[hidden],#outbound[hidden]{display:block!important}.tabs,.copy,.card-toggle,.demo-hint{display:none!important}.noscript-note{display:block!important}</style></noscript>
+<script type="module" src="./app.js"></script>
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap header-row">
+    <a class="brand" href="#top">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="15" fill="#111114"/><g fill="none" stroke="#92e393" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 24h40v9H12zM16 33h32v18H16zM32 24v27"/><path d="M32 24c-6-13-19-11-16.5-4 1.5 4 10.5 4 16.5 4zM32 24c6-13 19-11 16.5-4-1.5 4-10.5 4-16.5 4z"/></g></svg>
+      <span>Gift Scout</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <a href="#demo">Demo</a>
+      <a href="#features">Features</a>
+      <a href="#pricing">Pricing</a>
+      <a href="#quickstart">Quickstart</a>
+    </nav>
+    <a class="btn btn-mint btn-small" href="https://github.com/SarrisBuilt/gift-scout" target="_blank" rel="noopener noreferrer">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+      <span>GitHub</span>
+    </a>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero-grid">
+      <div class="hero-intro">
+        <p class="kicker">OPEN SOURCE · SELF-HOSTED · NEVER BUYS</p>
+        <h1 id="hero-title">REMEMBER THE HINT. FIND THE GIFT.</h1>
+        <p class="lede">Someone mentions in March that their gloves have a hole. Gift Scout still knows in December. It keeps people, hints, dates, sizes, budgets and hiding spots on your own machine, reads prices from the shop's page, and works without any AI. Add a provider you choose if you want a scout that searches the web for you.</p>
+        <div class="cta-row">
+          <a class="btn btn-mint" href="#quickstart">Get started</a>
+          <a class="btn btn-line" href="https://github.com/SarrisBuilt/gift-scout" target="_blank" rel="noopener noreferrer">View on GitHub</a>
+        </div>
+      </div>
+
+      <div class="exhibit" id="demo" role="group" aria-label="Gift budget and privacy demo">
+        <!-- app.js redraws this block; the markup below is the same starting point, for visitors without JavaScript. -->
+        <div class="vault-frame">
+          <div class="people" role="group" aria-label="Who the gift is for">
+            <button type="button" data-person="alex" aria-pressed="true" disabled>
+              <span class="person-name">Alex</span>
+              <span class="person-facts"><span>Partner, 34</span> <span>Cycling, coffee</span></span>
+            </button>
+            <button type="button" data-person="jordan" aria-pressed="false" disabled>
+              <span class="person-name">Jordan</span>
+              <span class="person-facts"><span>Sibling, 29</span> <span>Birds, sketching</span></span>
+            </button>
+            <button type="button" data-person="sam" aria-pressed="false" disabled>
+              <span class="person-name">Sam</span>
+              <span class="person-facts"><span>Friend, 41</span> <span>Baking, games</span></span>
+            </button>
+          </div>
+
+          <div class="choices">
+            <div class="segmented" role="group" aria-label="Occasion">
+              <button type="button" data-occasion="birthday" aria-pressed="true" disabled>Birthday</button>
+              <button type="button" data-occasion="christmas" aria-pressed="false" disabled>Christmas</button>
+            </div>
+            <div class="segmented" role="group" aria-label="Budget">
+              <button type="button" data-budget="50" aria-pressed="false" disabled>$50</button>
+              <button type="button" data-budget="100" aria-pressed="true" disabled>$100</button>
+              <button type="button" data-budget="200" aria-pressed="false" disabled>$200</button>
+            </div>
+          </div>
+
+          <p class="demo-hint">Tap a person, a clue or a gift. The underlined parts are taken out before an AI sees them.</p>
+          <p class="noscript-note" hidden>Static example shown. Enable JavaScript to switch people, clues and gifts. The underlined parts are taken out before an AI sees them.</p>
+
+          <div class="items" role="group" aria-label="Clues">
+            <button type="button" data-clue="0" aria-pressed="true" disabled>
+              <span class="item-state" aria-hidden="true">kept</span>
+              <span class="item-name">Came home with cold hands. <mark>Alex</mark> needs new gloves.</span>
+            </button>
+            <button type="button" data-clue="1" aria-pressed="true" disabled>
+              <span class="item-state" aria-hidden="true">kept</span>
+              <span class="item-name">Ask <mark>Jordan</mark> (<mark>jordan@example.com</mark>) which grinder to get.</span>
+            </button>
+            <button type="button" data-clue="2" aria-pressed="true" disabled>
+              <span class="item-state" aria-hidden="true">kept</span>
+              <span class="item-name">Ship it to <mark>18 Maple Street</mark> by <mark>March 14</mark>.</span>
+            </button>
+          </div>
+
+          <div class="plan" id="plan">
+            <div class="plan-head">
+              <h2 id="plan-title">Alex, Birthday in 18 days</h2>
+              <p class="plan-total">$58</p>
+            </div>
+            <progress class="plan-bar" max="100" value="58" aria-label="Spent against the budget"></progress>
+            <p class="plan-sum">$58 of $100 spent, $42 left</p>
+            <div class="items" role="group" aria-label="Gifts, pressed when bought">
+              <button type="button" data-gift="0" aria-pressed="true" disabled>
+                <span class="item-state" aria-hidden="true">bought</span>
+                <span class="item-name">Walnut pour-over stand</span>
+                <span class="gift-price">$58</span>
+              </button>
+              <button type="button" data-gift="1" aria-pressed="false" disabled>
+                <span class="item-state" aria-hidden="true">saved</span>
+                <span class="item-name">Merino-lined cycling gloves</span>
+                <span class="gift-price">$64</span>
+              </button>
+            </div>
+            <p class="plan-note" id="plan-private"><strong>5 private details taken out</strong> before an AI sees the clues: 2 names, 1 email, 1 address, 1 date. Of the birthday, only the age is sent.</p>
+          </div>
+        </div>
+        <p class="vh" id="demo-status" role="status"></p>
+
+        <div class="exhibit-caption">
+          <p>Made-up people, clues and prices. This demo runs in your browser and sends nothing.</p>
+          <button type="button" class="card-toggle" aria-expanded="false" aria-controls="outbound">
+            <span>Preview outbound prompt</span>
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>
+          </button>
+        </div>
+
+        <div id="outbound" hidden>
+          <article class="outbound">
+            <h2>Sample Outbound Text · About the Recipient</h2>
+            <pre tabindex="0"><code id="outbound-text">{
+ "relation": "Partner",
+ "age": "34 years old",
+ "interests": "Cycling to work, pour-over coffee",
+ "sizes": "Gloves M",
+ "recent_clues": [
+  "Came home with cold hands. <mark>them</mark> needs new gloves.",
+  "Ask <mark>them</mark> (<mark>[email]</mark>) which grinder to get.",
+  "Ship it to <mark>[address]</mark> by <mark>[date]</mark>."
+ ],
+ "occasion": "Birthday",
+ "days_until_needed": 18,
+ "budget": {
+  "max": 100,
+  "min": null,
+  "currency": "USD"
+ },
+ "ships_to": "US",
+ "gift_vibe": "balanced",
+ "gift_tier": "any",
+ "loved_ideas": [
+  {
+   "gift": "Merino-lined cycling gloves"
+  }
+ ],
+ "already_bought": [
+  {
+   "gift": "Walnut pour-over stand"
+  }
+ ],
+ "do_not_repeat": [
+  "Walnut pour-over stand",
+  "Merino-lined cycling gloves"
+ ]
+}</code></pre>
+            <p>This is all an AI gets to know about the person. Fixed search instructions go with it, and empty fields are left out here. On the search page you can read this text before you send it. The filter works on patterns, so glance over it: an unusual address, or a name that is not on your list, can get through.</p>
+          </article>
+        </div>
+      </div>
+
+      <ul class="proof">
+        <li>$0 core (any AI or none)</li>
+        <li>Node 24 or Docker</li>
+        <li>MIT License</li>
+        <li>Zero npm dependencies</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section" id="features" aria-labelledby="features-title">
+    <div class="wrap">
+      <p class="kicker">WHAT'S INSIDE GIFT SCOUT</p>
+      <h2 class="title" id="features-title">FROM A PASSING HINT TO A WRAPPED GIFT.</h2>
+
+      <div class="bento">
+        <article class="cell cell-wide">
+          <h3>A complete gift vault before you add any AI</h3>
+          <p>Everything in this list works at $0, with no key and no account. It all lives in one SQLite file on your own machine.</p>
+          <ul class="slugs" aria-label="Works without AI">
+            <li>clues</li>
+            <li>product links</li>
+            <li>tracker + undo</li>
+            <li>hiding spots</li>
+            <li>budgets</li>
+            <li>price &amp; stock re-check</li>
+            <li>calendar feed</li>
+            <li class="slug-any">+ any AI, if you want it</li>
+          </ul>
+          <figure class="shot">
+            <img src="./images/ui-strip.jpg" width="2560" height="1440" loading="lazy" alt="Three Gift Scout phone screens. First, Home with a box to drop a clue, what is spent of the next 60 days' budget, and the coming occasions. Second, the gifts for one person: saved gloves with a verified price that dropped from $78 to $64, and a bought coffee stand with the price paid and its hiding spot. Third, the scout's planned search angles, ready to edit before it searches.">
+            <figcaption>Gift Scout's mobile interface, with made-up people and gifts. <a href="./images/ui-strip.jpg">Open full size</a></figcaption>
+          </figure>
+        </article>
+
+        <article class="cell">
+          <h3>Drop a clue, or paste a link</h3>
+          <p>Type a hint the moment you hear it. Paste a product link instead and it becomes a saved gift, with title, picture, price and stock read from the shop's page.</p>
+        </article>
+        <article class="cell">
+          <h3>Saved, bought, wrapped, hidden</h3>
+          <p>Note what you paid and where you hid it. Every step has an Undo, so a wrong tap costs nothing.</p>
+        </article>
+        <article class="cell">
+          <h3>Budgets that count what you paid</h3>
+          <p>Spent against planned for each occasion, and for the next 60 days together.</p>
+        </article>
+        <article class="cell">
+          <h3>Re-check price &amp; stock</h3>
+          <p>One tap opens the shop page again and shows what changed, such as "Price dropped $45 to $38".</p>
+        </article>
+        <article class="cell">
+          <h3>Private calendar feed</h3>
+          <p>Occasions with reminders in Apple Calendar, Google Calendar or Outlook, through a private link you can replace at any time. It never mentions a gift.</p>
+        </article>
+        <article class="cell">
+          <h3>Gift profiler <span class="tag">optional AI</span></h3>
+          <p>Start with a name and chat. It asks a question or two at a time and fills in the profile as you talk. Every update is shown, with one-tap Undo.</p>
+        </article>
+        <article class="cell cell-last">
+          <h3>Gift scout <span class="tag">optional AI</span></h3>
+          <p>Let it plan four angles first, and reword, drop or add one before it goes out. It searches the web for each, opens the shop pages itself, and ranks what survives. "Verified" means a price in your currency read from the shop's own page, a matching product, in stock, and every version inside your budget. Everything else is listed under "Confirm before buying".</p>
+        </article>
+      </div>
+      <p class="footnote">Gift Scout never buys anything. It gives you the link, and you check out yourself.</p>
+    </div>
+  </section>
+
+  <section class="section" id="pricing" aria-labelledby="pricing-title">
+    <div class="wrap">
+      <p class="kicker">NO GIFT SCOUT FEE · BRING ANY AI (OR NONE)</p>
+      <h2 class="title" id="pricing-title">$0 CORE. BRING ANY AI PROVIDER.</h2>
+      <p class="intro">Clues, links, the tracker, hiding spots, budgets, price checks and the calendar feed need <strong>no AI at all ($0)</strong>. AI is optional and powers two features: the <strong>gift profiler</strong> and the <strong>gift scout</strong>. Use your own Google Gemini, OpenAI or Anthropic key, any OpenAI-compatible or local server, or a subscription you already have through the <code>agy</code>, <code>claude</code> or <code>codex</code> CLI. Keep several connected and switch between them in the app.</p>
+      <p class="intro"><strong>One Settings card holds all of it.</strong> The Antigravity, Claude and Codex CLIs each show whether they are connected and have an on/off switch, off by default. The four API and local server options are always listed too, marked Configured, Excluded or Not set, with a hint on what to change. Each provider keeps its own model and effort level for planning and for searching.</p>
+
+      <div class="pricing-grid">
+        <div>
+          <!-- Explicit roles keep table semantics when rows become grids on small screens. -->
+          <table class="prices" role="table" aria-labelledby="pricing-title">
+            <thead class="vh" role="rowgroup">
+              <tr role="row"><th role="columnheader" scope="col">Provider</th><th role="columnheader" scope="col">Default model</th><th role="columnheader" scope="col">Billing</th></tr>
+            </thead>
+            <tbody role="rowgroup">
+              <tr role="row"><th role="rowheader" scope="row">Core app (no AI)</th><td role="cell" class="unit">No key needed</td><td role="cell" class="cost">$0</td></tr>
+              <tr role="row"><th role="rowheader" scope="row">Ollama / LM Studio (local)</th><td role="cell" class="unit">Any local model, brainstorm only</td><td role="cell" class="cost">$0 local</td></tr>
+              <tr role="row"><th role="rowheader" scope="row">Google Gemini</th><td role="cell" class="unit">gemini-3.5-flash-lite</td><td role="cell" class="cost">Direct API rates</td></tr>
+              <tr role="row"><th role="rowheader" scope="row">OpenAI</th><td role="cell" class="unit">gpt-6-luna</td><td role="cell" class="cost">Direct API rates</td></tr>
+              <tr role="row"><th role="rowheader" scope="row">Anthropic</th><td role="cell" class="unit">claude-sonnet-4-6 / haiku-4-5</td><td role="cell" class="cost">Direct API rates</td></tr>
+              <tr role="row"><th role="rowheader" scope="row">Antigravity / Claude / Codex CLI</th><td role="cell" class="unit">Helium / sonnet / gpt-6-astra</td><td role="cell" class="cost">Your plan</td></tr>
+            </tbody>
+          </table>
+          <p class="footnote"><strong>Brainstorm only:</strong> OpenAI-compatible servers, local or hosted, have no web search here, so they suggest from memory. Links they give are still opened and checked. For a free local model, set <code>MONTHLY_BUDGET_USD=0</code>, because the guard counts models it does not know at a high price.</p>
+          <p class="footnote">Subscription CLIs need Gift Scout on local Node, not Docker. That runs natively on <strong>Windows (no WSL required), macOS, and Linux</strong>. What runs on a subscription counts against your plan's limits and is not tracked here.</p>
+          <figure class="shot">
+            <img src="./images/settings-ui.png" width="1528" height="2264" loading="lazy" alt="The AI provider card in Gift Scout's settings. The Antigravity, Claude and Codex CLIs are all connected, and only Claude is switched on. Below them, Anthropic API is configured, OpenAI API is excluded by a setting, and Gemini API and OpenAI-compatible / local server are not set, each with a hint. Claude CLI is the active provider, with a model and an effort level for planning and for searching.">
+            <figcaption>The AI provider card in Settings. <a href="./images/settings-ui.png">Open full size</a></figcaption>
+          </figure>
+        </div>
+        <aside class="cap" aria-labelledby="cap-title">
+          <h3 id="cap-title">A monthly guard for API keys</h3>
+          <p><code>MONTHLY_BUDGET_USD</code> is 10 by default. Gift Scout stops new AI calls once the month's estimate would pass it, and reserves a high estimate before every request.</p>
+          <p><strong>One search is</strong> one planning call, up to four web searches (one per angle) and one choosing call.</p>
+          <p class="caveat">It is a local estimate, not a cap on your bill. Set a hard limit with your provider as well. A subscription CLI never falls back to an API key: turn off the provider in use, and AI pauses until you pick another.</p>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="quickstart" aria-labelledby="quickstart-title">
+    <div class="wrap quick-grid">
+      <div class="quick-head">
+        <p class="kicker">SELF-HOSTED QUICKSTART</p>
+        <h2 class="title" id="quickstart-title">ZERO NPM DEPENDENCIES. JUST NODE 24 OR DOCKER.</h2>
+        <p class="intro">Clone the <a href="https://github.com/SarrisBuilt/gift-scout" target="_blank" rel="noopener noreferrer">GitHub repo</a> and start it. There is no <code>npm install</code> and no build step, and adding an AI provider is completely optional. The Node setup runs natively on <strong>Windows (no WSL required), macOS, and Linux</strong>.</p>
+      </div>
+
+      <div class="terminal">
+        <div class="tabs" role="tablist" aria-label="Setup options">
+          <button type="button" role="tab" id="tab-node" aria-controls="panel-node" aria-selected="true">Node 24+</button>
+          <button type="button" role="tab" id="tab-docker" aria-controls="panel-docker" aria-selected="false" tabindex="-1">Docker</button>
+          <button type="button" role="tab" id="tab-phone" aria-controls="panel-phone" aria-selected="false" tabindex="-1">On your phone</button>
+        </div>
+
+        <div class="panel" role="tabpanel" id="panel-node" aria-labelledby="tab-node">
+          <p class="panel-label">Uses Node 24's built-in SQLite. Runs natively on Windows (no WSL required), macOS, and Linux, subscription CLIs included. In the Windows Command Prompt, type <code>copy</code> instead of <code>cp</code>.</p>
+          <div class="code">
+            <div class="code-bar"><span>1. Clone and create .env</span><button type="button" class="copy"><span class="copy-text">Copy</span><span class="vh"> clone commands</span></button></div>
+<pre tabindex="0"><code>git clone https://github.com/SarrisBuilt/gift-scout.git
+cd gift-scout
+cp .env.example .env</code></pre>
+          </div>
+          <div class="code">
+            <div class="code-bar"><span>2. Start</span><button type="button" class="copy"><span class="copy-text">Copy</span><span class="vh"> start command</span></button></div>
+<pre tabindex="0"><code>npm start</code></pre>
+          </div>
+          <p class="panel-label">Want AI? Turn on a signed-in subscription CLI in Settings, with no restart. Or put one provider key in <code>.env</code> and start again.</p>
+          <p class="panel-note">Open <code>http://localhost:3030</code>. Listens on loopback (127.0.0.1) only by default.</p>
+        </div>
+
+        <div class="panel" role="tabpanel" id="panel-docker" aria-labelledby="tab-docker" hidden>
+          <p class="panel-label">For the $0 core and API keys. Subscription CLIs need Node on your own machine. A container listens on the network, so it needs a password and the address you will type.</p>
+          <div class="code">
+            <div class="code-bar"><span>1. Clone</span><button type="button" class="copy"><span class="copy-text">Copy</span><span class="vh"> Docker clone commands</span></button></div>
+<pre tabindex="0"><code>git clone https://github.com/SarrisBuilt/gift-scout.git
+cd gift-scout</code></pre>
+          </div>
+          <div class="code">
+            <div class="code-bar"><span>2. Create .env</span><button type="button" class="copy"><span class="copy-text">Copy</span><span class="vh"> Docker .env settings</span></button></div>
+<pre tabindex="0"><code>APP_PASSWORD='choose-a-strong-password'
+ALLOWED_HOSTS=localhost:3030</code></pre>
+          </div>
+          <p class="panel-label">The container runs as user 1000, which has to be able to write to <code>./data</code>. On Linux:</p>
+          <div class="code">
+            <div class="code-bar"><span>3. Make the data folder</span><button type="button" class="copy"><span class="copy-text">Copy</span><span class="vh"> data folder command</span></button></div>
+<pre tabindex="0"><code>mkdir -p data &amp;&amp; sudo chown 1000:1000 data</code></pre>
+          </div>
+          <div class="code">
+            <div class="code-bar"><span>4. Run</span><button type="button" class="copy"><span class="copy-text">Copy</span><span class="vh"> Docker start command</span></button></div>
+<pre tabindex="0"><code>docker compose up -d --build</code></pre>
+          </div>
+          <p class="panel-note">Open <code>http://localhost:3030</code>. After editing <code>.env</code>, run <code>docker compose up -d --force-recreate</code>.</p>
+        </div>
+
+        <div class="panel" role="tabpanel" id="panel-phone" aria-labelledby="tab-phone" hidden>
+          <p class="panel-label">Once other devices can reach it, Gift Scout insists on a password. Open it on your phone and choose Add to Home screen.</p>
+          <div class="code">
+            <div class="code-bar"><span>HTTPS via Tailscale Serve, Caddy, or nginx on the same machine (recommended), in .env</span><button type="button" class="copy"><span class="copy-text">Copy</span><span class="vh"> HTTPS proxy .env settings</span></button></div>
+<pre tabindex="0"><code>HOST=127.0.0.1
+APP_URL=https://gifts.example.com
+APP_PASSWORD='choose-a-strong-password'
+TRUST_PROXY=xff</code></pre>
+          </div>
+          <div class="code">
+            <div class="code-bar"><span>Tailscale Serve</span><button type="button" class="copy"><span class="copy-text">Copy</span><span class="vh"> Tailscale command</span></button></div>
+<pre tabindex="0"><code>tailscale serve --bg 3030</code></pre>
+          </div>
+          <p class="panel-label">With Tailscale, put your tailnet address in <code>APP_URL</code>. Behind a Cloudflare Tunnel, use <code>TRUST_PROXY=cloudflare</code>.</p>
+          <div class="code">
+            <div class="code-bar"><span>Or trusted home Wi-Fi (plain HTTP), in .env</span><button type="button" class="copy"><span class="copy-text">Copy</span><span class="vh"> home Wi-Fi .env settings</span></button></div>
+<pre tabindex="0"><code>HOST=192.168.1.50
+APP_PASSWORD='choose-a-strong-password'</code></pre>
+          </div>
+          <p class="panel-note">These are for Node. Docker behind a proxy needs a change in <code>docker-compose.yml</code> (see <a href="https://github.com/SarrisBuilt/gift-scout#on-your-phone" target="_blank" rel="noopener noreferrer">README</a>).</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-privacy" id="privacy" aria-labelledby="privacy-title">
+    <div class="wrap">
+      <h2 class="vh" id="privacy-title">Privacy</h2>
+      <div class="privacy-grid">
+        <div>
+          <h3>Your list stays home</h3>
+          <p>The database and a daily copy of it live in <code>./data</code> on your own machine. Zero analytics, zero third-party app server.</p>
+        </div>
+        <div>
+          <h3>You see what gets sent</h3>
+          <p>Names on your list, links, emails, phone numbers, street addresses and dates are taken out before an AI gets anything. The search page shows you the exact text first if you ask, so you can catch what a pattern might miss.</p>
+        </div>
+        <div>
+          <h3>What shops see</h3>
+          <p>A normal page visit from your server when a link is checked. Product pictures load from the shop in your browser. Gift Scout never orders or pays.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-row">
+      <p class="footer-brand">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="15" fill="#111114"/><g fill="none" stroke="#92e393" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 24h40v9H12zM16 33h32v18H16zM32 24v27"/><path d="M32 24c-6-13-19-11-16.5-4 1.5 4 10.5 4 16.5 4zM32 24c6-13 19-11 16.5-4-1.5 4-10.5 4-16.5 4z"/></g></svg>
+        <span>Gift Scout · MIT License</span>
+      </p>
+      <p class="footer-links">
+        <a href="https://github.com/SarrisBuilt/gift-scout" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/SarrisBuilt/gift-scout#add-ai" target="_blank" rel="noopener noreferrer">AI Setup Docs</a>
+      </p>
+    </div>
+    <p class="footer-quiet">Not affiliated with or endorsed by Google, OpenAI, Anthropic or any shop.</p>
+  </div>
+</footer>
+
+<p class="vh" id="copy-status" role="status"></p>
+</body>
+</html>

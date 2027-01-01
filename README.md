@@ -2,12 +2,17 @@
 
 **A private, self-hosted gift list that remembers the hints, finds real gifts and checks every price.**
 
+[![Live Site](https://img.shields.io/badge/Site-giftscout.sarrisbuilt.com-92E393)](https://giftscout.sarrisbuilt.com/)
 [![Node >= 24](https://img.shields.io/badge/Node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
 [![Zero npm dependencies](https://img.shields.io/badge/npm%20dependencies-0-1E7E28)](#development-and-tests)
 [![Docker ready](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)](#run-with-docker)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Someone mentions in March that their gloves have a hole. Gift Scout still knows in December. It keeps people, hints, dates, sizes, budgets and hiding spots in one SQLite file on your own machine. Add an AI key, or use a subscription you already have, if you want a scout that searches the web for you. It never buys anything.
+
+![Gift Scout mobile interface: clues, occasions and budgets, a saved gift with a verified price and a hiding spot, and the scout's search angles in review](docs/images/ui-strip.jpg)
+
+See what it does, with a small demo, at **[giftscout.sarrisbuilt.com](https://giftscout.sarrisbuilt.com/)**.
 
 ## What it does
 
