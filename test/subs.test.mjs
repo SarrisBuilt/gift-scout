@@ -89,11 +89,12 @@ test('AI_MODE=subscription without a CLI in .env: the one that is on in Settings
   for (const claude of [null, '1', '0']) { const out = alone(t, plain, { claude, route: 'api:gemini' }); assert.deepEqual([out.ai.status.state, out.ai.route('api:gemini')], ['unavailable', null]); assert.match(out.ai.status.error, /^Your saved AI provider is excluded by AI_MODE in \.env\./); await assert.rejects(out.ask(), { code: 'not_configured' }); assert.equal(out.f.calls.length, 0); } // a key that nothing names is left out, also for a choice from before
   // Through Settings, and then without AI_MODE: it stays where it was.
   const p = programs(t), f = web(); let kept; await using({ env: { ...p.env, ...ask }, fetchImpl: f }, async (a) => {
-    const page = (await a.go('/settings')).t; assert.match(page, /AI is paused/); assert.match(page, /no subscription is turned on/); assert.equal(listed(page)['api:gemini'], 'Gemini API'); assert.equal((await a.go('/search/1', { action: 'run', route: 'api:gemini' })).s, 503);
+    const page = (await a.go('/settings')).t; assert.match(page, /AI is paused/); assert.match(page, /no subscription is turned on/); assert.equal(listed(page)['api:gemini'], 'Gemini API'); assert.equal((await a.go('/search/1', { action: 'run' })).s, 503); assert.equal(f.calls.length, 0);
+    assert.equal((await settled(a.db, idOf(await a.go('/search/2', { action: 'run', route: 'api:gemini' })))).provider, 'gemini'); assert.deepEqual([f.calls.length, rows(a), a.ai.ready], [5, [], false]); // picked for one search by name, which makes it nobody's default
     assert.equal((await turn(a, 'claude', '1')).s, 303); assert.equal(a.ai.status.key, 'subscription:claude'); assert.equal((await settled(a.db, idOf(await a.go('/search/1', { action: 'run' })))).status, 'done'); kept = rows(a);
   });
   await using({ env: { ...p.env, ...ask }, fetchImpl: f, before: sets([['ai_sub_enabled:claude', '1']]) }, async (a) => { assert.equal(a.ai.status.key, 'subscription:claude'); assert.deepEqual(rows(a), kept); });
-  for (const more of [[], [['ai_sub_enabled:claude', '0']]]) await using({ env: { ...p.env, ...G }, fetchImpl: f, before: sets([...kept.filter(([k]) => !more.some(([x]) => x === k)), ...more]) }, async (a) => assert.equal(a.ai.status.key || a.ai.status.state, more.length ? 'unavailable' : 'subscription:claude')); assert.deepEqual([f.calls.length, p.asked()], [0, [0, 5, 0]]);
+  for (const more of [[], [['ai_sub_enabled:claude', '0']]]) await using({ env: { ...p.env, ...G }, fetchImpl: f, before: sets([...kept.filter(([k]) => !more.some(([x]) => x === k)), ...more]) }, async (a) => assert.equal(a.ai.status.key || a.ai.status.state, more.length ? 'unavailable' : 'subscription:claude')); assert.deepEqual([f.calls.length, p.asked()], [5, [0, 5, 0]]);
 });
 test('AI_MODE=subscription decides only what nobody picked: an API saved in Settings outlasts the last subscription, and one that was not is never used by itself', async (t) => {
   const env = { ...G, AI_API_PROVIDERS: 'gemini', AI_MODE: 'subscription' }, run = async (a, n) => (await settled(a.db, idOf(await a.go(`/search/${n}`, { action: 'run' })))).status;
@@ -117,9 +118,74 @@ test('without a CLI in .env the general settings are for the one that Settings t
   const of = (env, who) => { const c = readAiConfig(env); assert.equal(c.state, 'GEMINI_API_KEY' in env ? 'ready' : 'disabled', c.error); return c.clis[who].error ?? [c.clis[who].planModel, c.clis[who].scoutModel, c.clis[who].effort]; }, astra = 'gpt-6-astra', helium = 'Gemini Helium (High)';
   assert.deepEqual(of({ AI_SUB_MODEL: 'opus', AI_MODEL: 'haiku', AI_SUB_EFFORT: 'max' }, 'claude'), ['opus', 'opus', 'max']); assert.deepEqual(of({ AI_SUB_MODEL: 'opus', CLAUDE_PLAN_MODEL: 'haiku', AI_EFFORT: 'low', CLAUDE_EFFORT: 'high' }, 'claude'), ['haiku', 'opus', 'high']); // its own settings first
   assert.deepEqual(of({ ...G, AI_MODEL: 'gemini-3.8-flash', AI_EFFORT: 'low', AI_SUB_SCOUT_MODEL: 'gpt-5.6-luna' }, 'codex'), [astra, 'gpt-5.6-luna', '']); assert.deepEqual(of({ ...G, AI_MODEL: 'gemini-3.8-flash', AI_SUB_MODEL: 'gpt-5.6-luna' }, 'claude'), ['sonnet', 'sonnet', '']); // next to an API, AI_... is for that
-  assert.deepEqual(of({ AI_MODEL: 'Gemini Neon (High)', AI_EFFORT: 'ultra' }, 'agy'), ['Gemini Neon (High)', 'Gemini Neon (High)', '']); assert.deepEqual(of({ AI_MODEL: 'Gemini Neon (High)', AI_EFFORT: 'ultra' }, 'codex'), [astra, astra, 'ultra']); assert.deepEqual(of({ AI_MODEL: 'gemini-3.8-flash', AI_EFFORT: 'ultra' }, 'claude'), ['sonnet', 'sonnet', '']); assert.deepEqual(of({ AI_MODEL: 'gemini-3.8-flash', AI_CUSTOM_EFFORTS: 'low' }, 'agy'), [helium, helium, '']); assert.deepEqual(of({ AI_MODEL: 'house-model' }, 'codex'), ['house-model', 'house-model', '']);
+  for (const AI_EFFORT of ['', 'default']) assert.deepEqual(of({ AI_MODEL: 'Gemini Neon (High)', AI_EFFORT }, 'agy'), ['Gemini Neon (High)', 'Gemini Neon (High)', '']); assert.deepEqual(of({ AI_MODEL: 'Gemini Neon (High)', AI_EFFORT: 'ultra' }, 'codex'), [astra, astra, 'ultra']); assert.deepEqual(of({ AI_MODEL: 'gemini-3.8-flash', AI_EFFORT: 'ultra' }, 'claude'), ['sonnet', 'sonnet', '']); assert.deepEqual(of({ AI_MODEL: 'gemini-3.8-flash', AI_CUSTOM_EFFORTS: 'low' }, 'agy'), [helium, helium, '']); assert.deepEqual(of({ AI_MODEL: 'house-model' }, 'codex'), ['house-model', 'house-model', '']);
   for (const env of [{ AI_MODEL: '-pasted' }, { AI_SUB_EFFORT: 'sk-pasted' }]) { const said = of(env, 'claude'); assert.match(said, /^AI_(MODEL|SUB_EFFORT) in \.env/); assert.ok(!said.includes('pasted')); } // fits nobody, so it is said
   assert.deepEqual(of({ AI_SUB_PROVIDER: 'claude', AI_SUB_MODEL: 'opus', GEMINI_API_KEY: 'k' }, 'codex'), [astra, astra, '']); // one in .env: they are for that one
+});
+test('an effort in .env that does not fit stops a CLI from being turned on or made the default in Settings, and nothing of that is kept', async (t) => {
+  const serving = (env, fn, before) => { const p = programs(t), f = web(); return using({ env: { ...p.env, ...env }, fetchImpl: f, ...(before && { before }) }, (a) => fn(a, async (path, body, words) => { await a.go('/settings'); const was = rows(a), r = await a.go(path, body); assert.equal(r.s, 400, r.t); assert.match(r.t.replaceAll('&quot;', '"'), words); assert.deepEqual([rows(a), p.asked(), f.calls.length], [was, [0, 0, 0], 0]); }, p)); };
+  const NO = '/settings/ai-subs', up = (provider) => ({ provider, enabled: '1' }), NAME = /cannot be turned on[^<]*AI_EFFORT in \.env cannot be used: with Antigravity CLI the effort is part of the model name/;
+  for (const [who, env, words] of [['agy', { AI_MODEL: 'Gemini Neon (High)', AI_EFFORT: 'not-a-level' }, NAME], ['agy', { AI_MODEL: 'Gemini Neon (High)', AI_EFFORT: 'high' }, NAME], ['agy', { AI_EFFORT: 'max' }, NAME], ['agy', { AI_EFFORT: 'max', AI_MODE: 'subscription' }, NAME],
+    ['claude', { CLAUDE_MODEL: 'haiku', AI_EFFORT: 'high' }, /cannot be turned on[^<]*AI_EFFORT in \.env asks for the effort "high", which the model haiku \(Claude CLI\) does not have/], ['claude', { AI_MODEL: 'opus', AI_EFFORT: 'ultra' }, /cannot be turned on[^<]*AI_EFFORT in \.env is not valid/], ['claude', { AI_EFFORT: 'ultra' }, /cannot be turned on[^<]*AI_EFFORT/], ['claude', { ...G, AI_MODE: 'subscription', AI_SUB_MODEL: 'haiku', AI_SUB_EFFORT: 'high' }, /cannot be turned on[^<]*AI_SUB_EFFORT/], ['codex', { AI_MODEL: 'house-model', AI_EFFORT: 'high' }, /cannot be turned on[^<]*the configured model \(Codex CLI\)/]]) {
+    await serving(env, async (a, refused) => { await refused(NO, up(who), words); assert.deepEqual([on(a.ai), a.ai.routes.length], [[], 0]); }); const { AI_EFFORT, AI_SUB_EFFORT, ...rest } = env;
+    await serving(rest, async (a) => { assert.equal((await turn(a, who, '1')).s, 303, who); assert.equal(a.ai.ready, true); }); // the effort was the only thing wrong
+  }
+  // It is about the default, or about the one whose model is named. Another one that is on next to it has its own settings, until it is made the default itself.
+  await serving({ AI_EFFORT: 'max', CLAUDE_MODEL: 'haiku' }, async (a, refused) => {
+    for (const who of CLIS.toReversed()) assert.equal((await turn(a, who, '1')).s, 303, who); assert.deepEqual([a.ai.status.key, a.ai.status.planEffort, on(a.ai).length], ['subscription:codex', 'max', 3]);
+    for (const who of ['claude', 'agy']) for (const path of ['/settings/ai', '/settings/ai-mode']) await refused(path, aiForm(`subscription:${who}`), /AI_EFFORT in [^<]*Nothing was saved\./); assert.equal(a.ai.status.key, 'subscription:codex');
+    assert.equal(a.ai.route('subscription:claude').planEffort, '');
+  });
+  const other = readAiConfig({ AI_MODEL: 'gpt-6-astra', AI_EFFORT: 'ultra', CLAUDE_MODEL: 'haiku' }).clis; assert.deepEqual(CLIS.map((p) => [other[p].error, other[p].misfit, other[p].effort]), [[undefined, undefined, ''], [undefined, undefined, ''], [undefined, undefined, 'ultra']]);
+  assert.equal(readAiConfig({ CLAUDE_EFFORT: 'low', AI_EFFORT: 'ultra' }).clis.claude.misfit, undefined); // its own setting is the one that counts
+  // Kept by an earlier version: paused now, and it says why. Another one can still be picked, and this one turned off.
+  await serving({ CLAUDE_MODEL: 'haiku', AI_EFFORT: 'high' }, async (a, _, p) => {
+    const page = (await a.go('/settings')).t; assert.equal(a.ai.status.state, 'unavailable'); assert.match(a.ai.status.error, /^AI_EFFORT in .* the model haiku /); assert.match(listed(page)['subscription:claude'], /^-.*needs a fix in \.env/); assert.equal(a.ai.route('subscription:claude'), null);
+    assert.equal((await a.go('/search/1', { action: 'run' })).s, 503); assert.equal((await a.go('/search/1', { action: 'run', route: 'subscription:claude' })).s, 400); assert.equal((await a.go('/person/1/interview', { message: 'hi' })).s, 503); assert.deepEqual(p.asked(), [0, 0, 0]);
+    assert.equal((await turn(a, 'codex', '1')).s, 303); assert.equal((await a.go('/settings/ai', aiForm('subscription:codex'))).s, 303); assert.equal(a.ai.ready, true); assert.equal((await turn(a, 'claude', '0')).s, 303);
+  }, sets([['ai_route', 'subscription:claude'], ['ai_sub_enabled:claude', '1']]));
+});
+test('a key that was pasted into a model setting never reaches a page or a message', async (t) => {
+  const PASTED = 'sk-synthetic-pasted-0123456789', ODD = 'pasted-of-no-known-form', clean = async (env, subs = []) => {
+    const p = programs(t), f = web(); await using({ env: { ...p.env, ...env }, fetchImpl: f }, async (a) => {
+      const pages = []; for (const who of subs) pages.push(await turn(a, who, '1')); for (const path of ['/', '/settings', '/search/1', '/person/new?mode=chat', '/person/1/interview']) pages.push(await a.go(path)); pages.push(await a.go('/search/1', { action: 'run' }), await a.go('/person/1/interview', { message: 'hi' }, { accept: 'application/json' }), await a.go('/settings/ai', aiForm('api:gemini')));
+      for (const r of pages) assert.doesNotMatch(r.t, /pasted/i); assert.doesNotMatch(JSON.stringify([a.ai.status, a.ai.routes, a.ai.providers, a.ai.subscriptions]), /pasted/i); if (!subs.length) assert.equal(a.ai.status.state, 'invalid'); assert.deepEqual([f.calls.length, p.asked()], [0, [0, 0, 0]]);
+    });
+  };
+  for (const AI_EFFORT of ['high', '']) {
+    for (const env of [{ GEMINI_API_KEY: PASTED }, { OPENAI_API_KEY: ODD, AI_MODEL: ODD }, { ANTHROPIC_API_KEY: 'k' }, { AI_BASE_URL: 'http://127.0.0.1:9/v1', AI_API_KEY: ODD, AI_MODEL: ODD }, { AI_PROVIDER: 'claude' }, { AI_PROVIDER: 'codex' }]) await clean({ AI_MODEL: PASTED, AI_EFFORT, ...env });
+    await clean({ ...G, AI_MODELS: `fine,${PASTED}`, AI_EFFORT }); await clean({ AI_PROVIDER: 'agy', AI_MODEL: PASTED }); for (const env of [{ AI_MODEL: PASTED }, { CLAUDE_MODEL: PASTED, CODEX_SCOUT_MODEL: PASTED, AGY_PLAN_MODEL: PASTED }]) for (const who of ['claude', 'codex']) await clean({ ...env, AI_EFFORT }, [who]);
+  }
+  await clean({ ...G, AI_MODEL: ODD, AI_EFFORT: 'high' }); for (const who of ['claude', 'codex']) await clean({ AI_MODEL: ODD, AI_EFFORT: 'high' }, [who]); // not seen to be a key, and still not repeated
+  for (const AI_MODEL of ['task-sk-1', 'provider/sk-model']) assert.equal(readAiConfig({ OPENAI_API_KEY: 'k', AI_MODEL }).state, 'ready');
+});
+test('a key that an earlier version saved as a model stays saved and is never shown, whatever became of its provider', async (t) => {
+  const PASTED = 'sk-synthetic-pasted-0123456789', ODD = 'unheard-of-pasted';
+  for (const [key, model, env] of [['api:gemini', PASTED, { ...G, AI_MODEL: PASTED }], ['api:gemini', PASTED, G], ['api:gemini', ODD, G], ['api:gemini', 'pasted-and-set-as-key', { GEMINI_API_KEY: 'pasted-and-set-as-key' }], ['api:gemini', PASTED, {}], ['api:gemini', PASTED, { ...G, OPENAI_API_KEY: 'k', AI_PROVIDER: 'openai' }],
+    ...CLIS.flatMap((who) => [[`subscription:${who}`, PASTED, { AI_SUB_PROVIDER: who }], [`subscription:${who}`, ODD, { AI_SUB_PROVIDER: who }], [`subscription:${who}`, PASTED, G]])]) {
+    const [mode, provider] = key.split(':'), p = programs(t), f = web(), saved = [['ai_route', key], ...['plan', 'scout'].map((kind) => [`ai_${kind}_model:${mode}:${provider}`, model]), ['ai_api_models:gemini', JSON.stringify([PASTED, 'mine'])]];
+    await using({ env: { ...p.env, ...env }, fetchImpl: f, before: sets(saved) }, async (a) => {
+      const early = JSON.stringify([a.ai.status, a.ai.routes]); if (model !== ODD) assert.doesNotMatch(early, /pasted/, key); // also before anybody looked at the program
+      const pages = []; for (const path of ['/', '/settings', '/settings?route=api%3Agemini', '/search/1', `/search/1?route=${key}&plan_model=${model}`, '/person/1/interview']) pages.push(await a.go(path)); pages.push(await a.go('/search/1', { action: 'run' }), await a.go('/search/1', { action: 'run', route: key }), await a.go('/person/1/interview', { message: 'hi' }));
+      for (const r of pages) assert.doesNotMatch(r.t, /pasted/, `${key} ${model}`); assert.doesNotMatch(JSON.stringify([a.ai.status, a.ai.routes]), /pasted/); assert.ok(['unavailable', 'invalid', 'disabled'].includes(a.ai.status.state)); assert.deepEqual([f.calls.length, p.asked()], [0, [0, 0, 0]]);
+      for (const [k, v] of saved) assert.equal(rows(a).find(([x]) => x === k)[1], v); // the choice is kept, and nobody else is asked
+    });
+  }
+  // A search from then is still in the history, without the key. And none gets in through Settings.
+  await using({ env: G, fetchImpl: web() }, async (a) => {
+    const id = idOf(await a.go('/search/1', { action: 'run' })); await settled(a.db, id); a.db.prepare('UPDATE run SET model = ? WHERE id = ?').run(`${PASTED}, gemini-3.8-flash`, id); const page = (await a.go(`/run/${id}`)).t; assert.doesNotMatch(page, /pasted/); assert.match(page, /gemini \[hidden\], gemini-3\.8-flash</);
+    for (const model of [PASTED, G.GEMINI_API_KEY]) { const r = await a.go('/settings/ai-models', { action: 'add', provider: 'gemini', model }); assert.equal(r.s, 400); assert.ok(!r.t.includes(model)); } assert.deepEqual(rows(a), []);
+  });
+});
+test('a model in .env that a connected CLI does not have: paused, not replaced, and its name is not repeated', async (t) => {
+  for (const env of [{ AI_PROVIDER: 'agy', AI_MODEL: 'unheard-of-pasted' }, { AI_SUB_PROVIDERS: 'agy', AGY_MODEL: 'unheard-of-pasted', AI_EFFORT: '' }, { AI_PROVIDER: 'agy', AI_MODELS: 'unheard-of-pasted', AI_SCOUT_MODEL: 'another-pasted' }]) {
+    const p = programs(t); await using({ env: { ...p.env, ...env } }, async (a) => {
+      const chat = await a.go('/person/1/interview', { message: 'hi' }); assert.doesNotMatch(chat.t, /pasted/); // nobody has looked yet, so agy itself is the one to say no
+      for (const path of ['/settings', '/search/1', '/']) { const r = await a.go(path); assert.doesNotMatch(r.t, /pasted/, path); } const s = a.ai.status; assert.deepEqual([s.state, s.provider, a.ai.subscriptions[0].connected], ['unavailable', 'agy', true]); assert.match(s.error, /^The model that \.env sets for (planning and )?searching is not on offer for Antigravity CLI, so nothing is sent\./); assert.doesNotMatch(JSON.stringify([s, a.ai.routes]), /pasted/); assert.equal(s.models.length, 15);
+      assert.equal((await a.go('/search/1', { action: 'run' })).s, 503); const asked = p.asked(); assert.equal((await a.go('/settings/ai', aiForm('subscription:agy', { plan_model: 'Gemini Neon (Low)', scout_model: 'Gemini Neon (Low)' }))).s, 303); assert.equal(a.ai.ready, true); assert.deepEqual(p.asked(), asked); // one that it has, picked by somebody
+    });
+  }
+  const p = programs(t); await using({ env: { ...p.env, AI_PROVIDER: 'agy', AI_MODEL: 'gemini-neon-low' } }, async (a) => { await a.go('/settings'); assert.deepEqual([a.ai.ready, a.ai.status.planModel], [true, 'gemini-neon-low']); assert.equal((await settled(a.db, idOf(await a.go('/search/1', { action: 'run' })))).status, 'done'); }); // by agy's other name for it
 });
 
 test('the new forms need a sign-in and our own pages, and a refused one changes and starts nothing', async (t) => {
@@ -167,8 +233,11 @@ test('one that is not connected cannot be turned on, and one that is on is not o
     const was = sets([[`ai_sub_enabled:${who}`, '1'], ['ai_route', key]]); await using({ env: { ...p.env, ...G }, before: was }, async (a) => { assert.equal((await turn(a, who, '0')).s, 303); assert.deepEqual([on(a.ai), a.ai.status.state, Object.fromEntries(rows(a))[`ai_sub_enabled:${who}`]], [[], 'unavailable', '0']); }); // it can still be turned off
     await using({ env: { ...p.env, ...G }, fetchImpl: f, before: was }, async (a) => {
       const page = (await a.go('/settings')).t; assert.match(page, /AI is paused/); assert.match(page, re); assert.match(listed(page)[key], /^-.* CLI \(not connected\)$/); assert.equal(offered(page, 'route').now, undefined); assert.match(switchOf(page, who), /<span class="badge warn">Not connected<[\s\S]*>On<[\s\S]*aria-checked="true"[^>]*value="0" >/); assert.deepEqual([a.ai.status.state, a.ai.route(key), a.ai.subscriptions.find((c) => c.provider === who).connected], ['unavailable', null, false]);
-      assert.equal((await a.go('/search/1', { action: 'run' })).s, 503); assert.equal((await a.go('/search/1', { action: 'run', route: 'api:gemini' })).s, 503); assert.equal((await a.go('/settings/ai-mode', { route: key })).s, 400); assert.equal((await a.go('/settings/ai', aiForm(key, { plan_model: 'opus' }))).s, 400);
+      assert.equal((await a.go('/search/1', { action: 'run' })).s, 503); assert.equal((await a.go('/search/1', { action: 'run', route: key })).s, 400); assert.equal((await a.go('/settings/ai-mode', { route: key })).s, 400); assert.equal((await a.go('/settings/ai', aiForm(key, { plan_model: 'opus' }))).s, 400);
       await a.go('/settings/ai-mode', { route: 'api:gemini' }); assert.equal((await a.go('/search/1', { action: 'run', route: key })).s, 400); assert.deepEqual([p.asked(), f.calls.length, a.row('SELECT count(*) n FROM run').n], [[0, 0, 0], 0, 0]);
+    });
+    await using({ env: { ...p.env, ...G }, fetchImpl: f, before: was }, async (a) => { // the API key does a search that asks for it by name, and only that one
+      assert.equal((await settled(a.db, idOf(await a.go('/search/1', { action: 'run', route: 'api:gemini' })))).provider, 'gemini'); assert.equal((await a.go('/search/2', { action: 'run' })).s, 503); assert.deepEqual([p.asked(), f.calls.length, a.ai.wanted], [[0, 0, 0], 5, key]);
     });
   })));
   // Not even asked for by name does a list of our own stand in for the one agy did not give.
@@ -257,7 +326,7 @@ test('models we do not know: default only, unless .env names their levels. The f
     const known = createAi({ config: readAiConfig(env) }).route(key).models, same = createAi({ config: readAiConfig({ ...env, AI_CUSTOM_EFFORTS: 'ultra' }) }).route(key).models; assert.deepEqual(same, known); // the ones we know stay as they are
   }
   const local = { AI_BASE_URL: 'http://127.0.0.1:9/v1', AI_MODEL: 'm' }; assert.equal(of(local, 'api:openai-compatible', 'm'), ['default', ...XHIGH].join()); assert.equal(of({ ...local, AI_CUSTOM_EFFORTS: 'low' }, 'api:openai-compatible', 'm'), 'default,low'); assert.equal(of({ ...local, AI_CUSTOM_EFFORTS: 'low', COMPATIBLE_CUSTOM_EFFORTS: 'max' }, 'api:openai-compatible', 'm'), 'default,max');
-  const custom = readAiConfig({ ...G, AI_MODEL: 'mine', AI_CUSTOM_EFFORTS: 'xhigh', AI_EFFORT: 'xhigh' }); assert.equal(createAi({ config: custom }).status.planEffort, 'xhigh'); assert.equal(createAi({ config: readAiConfig({ ...G, AI_MODEL: 'mine', AI_EFFORT: 'high' }) }).status.planEffort, 'default'); assert.equal(readAiConfig({ AI_PROVIDER: 'agy', AGY_CUSTOM_EFFORTS: 'low' }).state, 'invalid');
+  const custom = readAiConfig({ ...G, AI_MODEL: 'mine', AI_CUSTOM_EFFORTS: 'xhigh', AI_EFFORT: 'xhigh' }); assert.equal(createAi({ config: custom }).status.planEffort, 'xhigh'); assert.match(readAiConfig({ ...G, AI_MODEL: 'mine', AI_EFFORT: 'high' }).error, /^AI_EFFORT in .*"high", which the configured model \(Gemini API\) does not have\. Use one of: default, .*GEMINI_CUSTOM_EFFORTS\.$/); assert.equal(readAiConfig({ AI_PROVIDER: 'agy', AGY_CUSTOM_EFFORTS: 'low' }).state, 'invalid');
   const full = { 'claude-sonnet-4-6': 'default,low,medium,high,max', 'claude-haiku-4-5': '', ...Object.fromEntries(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6'].map((m) => [m, TO_MAX.join()])) }, cli = { AI_PROVIDER: 'claude', AI_CUSTOM_EFFORTS: 'ultra', AI_MODELS: Object.keys(full).join() };
   for (const [m, levels] of Object.entries(full)) assert.equal(of(cli, 'subscription:claude', m), levels, m); assert.deepEqual(createAi({ config: readAiConfig({ AI_PROVIDER: 'claude' }) }).status.models.map((m) => m.id), ['sonnet', 'opus', 'haiku']);
 });
@@ -265,6 +334,15 @@ test('effort from .env: the same rules as for models, and a level that cannot be
   const effort = (env, kind = 'subscription') => { const c = readAiConfig(env); assert.equal(c.state, 'ready', c.error); return c[kind].effort; }, bad = (env, re) => { const c = readAiConfig(env); assert.equal(c.state, 'invalid', JSON.stringify(env)); assert.match(c.error, re); assert.ok(!c.error.includes('pasted')); };
   assert.deepEqual([effort({ ...G, AI_EFFORT: 'High' }, 'api'), effort({ ...G, AI_EFFORT: 'low', GEMINI_EFFORT: 'minimal' }, 'api'), effort({ AI_PROVIDER: 'codex', AI_EFFORT: 'ultra' }), effort({ ...G, AI_SUB_PROVIDER: 'claude', AI_EFFORT: 'low', CLAUDE_EFFORT: 'xhigh' }), effort({ AI_SUB_PROVIDERS: 'codex', AI_SUB_EFFORT: 'max' }), effort({ CLAUDE_CLI_ENABLED: '1', CLAUDE_EFFORT: 'default' })], ['high', 'minimal', 'ultra', 'xhigh', 'max', 'default']);
   bad({ ...G, AI_EFFORT: 'max' }, /^AI_EFFORT in .*minimal, low, medium, high, or/); bad({ ...G, AI_EFFORT: 'sk-pasted' }, /AI_EFFORT/); bad({ AI_PROVIDER: 'claude', CLAUDE_EFFORT: 'ultra' }, /CLAUDE_EFFORT/); bad({ AI_PROVIDER: 'agy', AGY_EFFORT: 'high' }, /AGY_EFFORT .*part of the model name/); bad({ AI_SUB_PROVIDERS: 'claude,codex', AI_SUB_EFFORT: 'high' }, /CLAUDE_EFFORT, CODEX_EFFORT instead/);
+  // One that the provider has, and the model that is set does not.
+  const A = { ANTHROPIC_API_KEY: 'k' }, HAIKU = 'claude-haiku-4-5';
+  for (const [env, setting, level, model, end] of [[{ ...G, AI_MODEL: 'gemini-3.8-flash' }, 'AI_EFFORT', 'minimal', 'gemini-3.8-flash', /Use one of: default, low, medium, high, or leave it empty\.$/], [{ ...G, AI_SCOUT_MODEL: 'gemini-3.8-flash' }, 'GEMINI_EFFORT', 'minimal', 'gemini-3.8-flash', /Use one of/], [{ ...A, AI_MODEL: HAIKU }, 'AI_EFFORT', 'high', HAIKU, /Leave it empty\.$/], [{ ...A, AI_MODEL: HAIKU }, 'ANTHROPIC_EFFORT', 'low', HAIKU, /Leave it empty\.$/],
+    [A, 'AI_EFFORT', 'xhigh', 'claude-sonnet-4-6', /Use one of: default, low, medium, high, max,/], [{ AI_SUB_PROVIDER: 'claude', AI_SUB_MODEL: 'haiku' }, 'AI_SUB_EFFORT', 'high', 'haiku', /Leave it empty\.$/], [{ AI_PROVIDER: 'claude', CLAUDE_MODEL: 'haiku' }, 'CLAUDE_EFFORT', 'max', 'haiku', /Leave it empty\.$/], [{ AI_PROVIDER: 'codex', CODEX_MODEL: 'gpt-5.6-luna' }, 'CODEX_EFFORT', 'ultra', 'gpt-5.6-luna', /xhigh, max, or/]]) {
+    const c = readAiConfig({ ...env, [setting]: level }); assert.deepEqual([c.state, c.error.startsWith(`${setting} in .env asks for the effort "${level}", which the model ${model} (`)], ['invalid', true], c.error); assert.match(c.error, end);
+    for (const fine of ['', 'default']) assert.equal(readAiConfig({ ...env, [setting]: fine }).state, 'ready');
+  }
+  const two = createAi({ config: readAiConfig({ ...A, AI_EFFORT: 'high' }) }).status; assert.deepEqual([two.planModel, two.planEffort, two.scoutModel, two.scoutEffort], ['claude-sonnet-4-6', 'high', HAIKU, '']); // the usual pair: one takes it, and the other has nothing to set
+  const later = readAiConfig({ AI_MODEL: 'haiku', AI_EFFORT: 'high' }); assert.equal(later.state, 'disabled'); assert.match(later.clis.claude.error, /^AI_EFFORT in .* the model haiku /); assert.deepEqual([later.clis.codex.error, later.clis.agy.error], [undefined, undefined]); // about one that Settings may turn on
   // A mistake about a CLI nobody asked for turns off that one only.
   const c = readAiConfig({ ...G, CODEX_EFFORT: 'sk-pasted', AGY_BIN: './x' }); assert.deepEqual([c.state, Object.keys(c.subscriptions), Object.values(c.clis).filter((x) => x.error).map((x) => x.provider)], ['ready', [], ['agy', 'codex']]); assert.ok(!JSON.stringify(c.clis).includes('pasted'));
   const ai = createAi({ config: c, savedSub: (p) => (p === 'codex' ? '1' : null), savedRoute: () => 'subscription:codex' }); assert.deepEqual([on(ai), ai.route('subscription:codex'), ai.status.state], [['codex'], null, 'unavailable']); assert.match(ai.status.error, /CODEX_EFFORT/); // on, as it was left, and of no use

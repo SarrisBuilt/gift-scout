@@ -65,7 +65,9 @@ After every change to `.env`, run `docker compose up -d --force-recreate`. A pla
 
 Use API keys, subscription CLIs, or both, one or [several at once](#several-at-once). Nothing is used until you turn it on in Settings or name it in `.env`.
 
-**Settings > AI provider** always shows all of them: the three CLIs with a switch each, and the four kinds of API with what `.env` has for them (Configured, Excluded or Not set, never the key). Below is one form for who runs the AI, and a model with its effort for planning and for searching. What cannot be picked now is greyed and says why.
+**Settings > AI provider** always shows all of them: the three CLIs with a switch each, and the four kinds of API with what `.env` has for them (Configured, Excluded or Not set, never the key). Below is one form for who runs the AI, a model with its effort for planning and for searching, and **Custom API models** to add or remove API model IDs without restarting. What cannot be picked now is greyed and says why.
+
+![Gift Scout AI provider Settings card showing all three connected subscription CLIs with toggles, all four API and local server options, planning and searching model/effort menus, and Custom API models](docs/images/settings-ui.png)
 
 ### With an API key
 
@@ -278,6 +280,9 @@ Real environment variables always win over `.env`. Put values with spaces, `#` o
 |---|---|---|
 | `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | empty | Your AI key. One is enough. |
 | `AI_PROVIDER` | empty | `gemini`, `openai`, `anthropic` or `openai-compatible`: needed when more than one is set up. `agy`, `claude` or `codex`: start on that subscription, and use no API. |
+| `AI_API_PROVIDERS` | empty | Several API providers to switch between in the app, comma separated (`gemini,anthropic`). Each needs its key. |
+| `AI_SUB_PROVIDERS` | empty | Several subscription CLIs to start turned on, comma separated (`agy,claude,codex`). Settings switches win over it. |
+| `AI_DEFAULT_ROUTE` | empty | Starting route when multiple providers are configured (`subscription:claude`, `api:openai`, etc.). |
 | `AI_BASE_URL`, `AI_API_KEY` | empty | An OpenAI-compatible server, up to and including `/v1`. |
 | `AI_OUTPUT_MODE` | `auto` | For that server: `auto`, `json_schema`, `json_object` or `prompt`. |
 | `AI_MODEL` | per provider | One model for everything `AI_PROVIDER` does. |

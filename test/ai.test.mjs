@@ -157,6 +157,15 @@ test('errors never show a key', async () => {
     assert.ok(!/key-123|abc\.def|sk-ant|AIza/.test(everything), everything); assert.deepEqual(Object.keys(e).filter((k) => !['code', 'formatRefused'].includes(k)), []); assert.match(e.message, /\[hidden\]/);
   }
 });
+test('a reply that is too large is given up on, whatever length it claims, and its reservation stays', async () => {
+  const MB = 1024 * 1024, body = (mb, seen) => new ReadableStream({ pull(c) { if (seen.sent >= mb) return c.close(); seen.sent++; c.enqueue(new Uint8Array(MB).fill(32)); }, cancel() { seen.cancelled = true; } });
+  for (const headers of [{}, { 'content-length': '10' }, { 'content-length': String(500 * MB) }]) {
+    const seen = { sent: 0 }, a = setup(KEYS.compatible, [new Response(body(500, seen), { headers })]); await assert.rejects(a.ask(), { code: 'provider', message: /sent a reply that is too large/ });
+    assert.ok(seen.cancelled && seen.sent <= 6, String(seen.sent)); assert.deepEqual([a.calls.length, a.rows().length, a.rows()[0].actual_usd], [1, 1, null]); // not asked again in another format
+  }
+  const fits = JSON.stringify(chat(TEXT)); for (const text of [fits.padEnd(4 * MB), `\ufeff${fits}`]) assert.deepEqual((await setup(KEYS.compatible, [reply(text)]).ask()).data, GOOD); // up to the limit, and with a byte order mark as before
+  await assert.rejects(setup(KEYS.compatible, [reply(fits.padEnd(4 * MB + 1))]).ask(), /too large/); await assert.rejects(setup(KEYS.compatible, [new Response(null, { status: 502 })]).ask(), /HTTP 502/);
+});
 test('every answer is checked here, whatever the provider promised', async () => {
   for (const [text, re] of [['not json', /not valid JSON/], ['', /empty answer/], ['{"picks":[{"id":"0"}]}', /wrong shape/], ['[]', /wrong shape/]]) await assert.rejects(setup(KEYS.gemini, [gemini(text)]).ask(), re);
   assert.deepEqual(parseJson('```json\n{"a":1}\n```'), { a: 1 }); assert.deepEqual(parseJson('Found it: {"a":{"b":2}} done'), { a: { b: 2 } }); assert.equal(parseJson('{'), undefined);

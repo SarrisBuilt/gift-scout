@@ -256,7 +256,7 @@
       <p class="kicker">NO GIFT SCOUT FEE · BRING ANY AI (OR NONE)</p>
       <h2 class="title" id="pricing-title">$0 core. Bring any AI provider.</h2>
       <p class="intro">Clues, links, the tracker, hiding spots, budgets, price checks and the calendar feed need <strong>no AI at all ($0)</strong>. AI is optional and powers two features: the <strong>gift profiler</strong> and the <strong>gift scout</strong>. Use your own Google Gemini, OpenAI or Anthropic key, any OpenAI-compatible or local server, or a subscription you already have through the <code>agy</code>, <code>claude</code> or <code>codex</code> CLI. Keep several connected and switch between them in the app.</p>
-      <p class="intro"><strong>One Settings card holds all of it.</strong> The Antigravity, Claude and Codex CLIs each show whether they are connected and have an on/off switch, off by default. The four API and local server options are always listed too, marked Configured, Excluded or Not set, with a hint on what to change. Each provider keeps its own model and effort level for planning and for searching.</p>
+      <p class="intro"><strong>One Settings card holds all of it.</strong> The Antigravity, Claude and Codex CLIs each show whether they are connected and have an on/off switch, off by default. The four API and local server options are always listed too, marked Configured, Excluded or Not set, with a hint on what to change. Each provider keeps its own model and effort level for planning and for searching, and HTTP API providers include a <strong>Custom API models</strong> box to add or remove model IDs without editing <code>.env</code> or restarting.</p>
 
       <div class="pricing-grid">
         <div>
@@ -277,7 +277,7 @@
           <p class="footnote"><strong>Brainstorm only:</strong> OpenAI-compatible servers, local or hosted, have no web search here, so they suggest from memory. Links they give are still opened and checked. For a free local model, set <code>MONTHLY_BUDGET_USD=0</code>, because the guard counts models it does not know at a high price.</p>
           <p class="footnote">Subscription CLIs need Gift Scout on local Node, not Docker. That runs natively on <strong>Windows (no WSL required), macOS, and Linux</strong>. What runs on a subscription counts against your plan's limits and is not tracked here.</p>
           <figure class="shot">
-            <img src="./images/settings-ui.png" width="1528" height="2264" loading="lazy" alt="The AI provider card in Gift Scout's settings. The Antigravity, Claude and Codex CLIs are all connected, and only Claude is switched on. Below them, Anthropic API is configured, OpenAI API is excluded by a setting, and Gemini API and OpenAI-compatible / local server are not set, each with a hint. Claude CLI is the active provider, with a model and an effort level for planning and for searching.">
+            <img src="./images/settings-ui.png" loading="lazy" alt="The AI provider card in Gift Scout's settings. The Antigravity, Claude and Codex CLIs are connected with Claude switched on, Anthropic API is configured, OpenAI API is excluded, and Gemini API and OpenAI-compatible / local server are not set. Anthropic API is the active provider with planning and searching model/effort menus, plus the Custom API models section showing claude-opus-4-6 added with Add and Remove controls.">
             <figcaption>The AI provider card in Settings. <a href="./images/settings-ui.png">Open full size</a></figcaption>
           </figure>
         </div>

@@ -56,6 +56,8 @@ ${nav && html`<nav aria-label="Main">${tab('/', 'Home')}${tab('/saved', 'Tracker
   }
   const modelRows = (route) => [modelSelect('plan', 'Planning', route ?? {}), modelSelect('scout', 'Searching', route ?? {})];
   const openRoutes = () => ai.providers.map((p) => ai.route(p.key)).filter(Boolean);
+  /** Can a search start at all: on the route from Settings, or on another one that is picked for it? */
+  const canSearch = () => ai.ready || openRoutes().some((r) => r.state === 'ready');
   /** Who pays, and whether it can search the web. One line, for the provider that is picked. */
   const billing = ({ mode, label, web }) => (mode === 'subscription' ? `Uses your plan through the ${label}, never an API key. Billing is not tracked here. Web search is built in, but slower.`
     : web ? `Billed to your own API key, ${config.monthlyBudgetUsd > 0 ? 'guarded by MONTHLY_BUDGET_USD' : 'with no monthly limit set'}. Web search is built in.`
@@ -66,7 +68,7 @@ ${nav && html`<nav aria-label="Main">${tab('/', 'Home')}${tab('/saved', 'Tracker
    */
   function providerSelect(label, now, { all = false, load, exact = false }) {
     const shown = ai.providers.filter((p) => all || !p.reason), group = (mode, title) => { const list = shown.filter((p) => p.mode === mode); return list.length > 0 && html`<optgroup label="${title}">${list.map((p) => html`<option value="${p.key}" ${p.key === now?.key && html`selected`} ${p.reason && html`disabled`}>${p.label}${p.reason && ` (${p.reason})`}</option>`)}</optgroup>`; };
-    return html`<div class="inline"><label class="grow">${label}<select name="route" ${all && html`required`} data-route-select>${!now?.key && html`<option value="" disabled selected>Pick a provider</option>`}${group('subscription', 'Subscription')}${group('api', 'API key or own server')}</select></label>
+    return html`<div class="inline"><label class="grow">${label}<select name="route" ${(all || !now?.key) && html`required`} data-route-select>${!now?.key && html`<option value="" disabled selected>Pick a provider</option>`}${group('subscription', 'Subscription')}${group('api', 'API key or own server')}</select></label>
 <button class="link" formmethod="get" ${exact ? html`name="exact" value="1"` : html`formaction="/settings"`} formnovalidate data-route-load>${load}</button></div>`;
   }
   /** The models added in Settings for one API, as they are saved and not as the list above has them: one that the limit leaves no room for can still be removed. What is built in or in .env by now is theirs. fits: is it on offer? */
@@ -78,9 +80,12 @@ ${nav && html`<nav aria-label="Main">${tab('/', 'Home')}${tab('/saved', 'Tracker
   const occasionSelect = (rows, { withPerson = false } = {}) => html`<label>Occasion<select name="occasion_id" ${withPerson && html`data-occasions`}><option value="">Any time</option>${rows.map(({ o, when }) => html`<option value="${o.id}" data-person="${o.person_id}">${withPerson && `${o.person_name}: `}${occName(o)}${when && `, ${pretty(when)}`}</option>`)}</select></label>`;
   const bar = (spent, max, label) => (max ? html`<div class="bar ${spent > max ? 'over' : ''}"><progress max="${max}" value="${Math.min(spent, max)}" aria-label="${label}"></progress><span class="data">${cash(spent)} of ${cash(max)}</span></div>` : spent > 0 && html`<p class="data">${cash(spent)} spent</p>`);
 
-  /** route: the one a search is about to use, when that is not the one from Settings. */
-  const aiNote = (route = ai.status) => (ai.status.state !== 'ready' ? html`<div class="note"><strong>${ai.status.state === 'unavailable' ? 'AI is paused' : 'AI is not set up yet'}</strong><p>${ai.status.error || NOT_CONFIGURED} Clues, links, prices, the tracker and the calendar all work without it.</p></div>`
-    : route.key && !route.web && html`<div class="note"><strong>Brainstorm only</strong><p>${route.planModel} on your own server cannot browse the web, so it suggests from memory. Any link it gives is still checked against the shop's page.</p></div>`);
+  /** searching: the route that a search is about to use. While the one from Settings is paused, a search can still go to another one that is picked for it. */
+  function aiNote(searching) {
+    const { state, error } = ai.status, can = searching && canSearch(), route = searching ?? ai.status;
+    if (state !== 'ready' && !(can && route.state === 'ready')) return html`<div class="note"><strong>${can ? 'Your default AI is paused' : state === 'unavailable' ? 'AI is paused' : 'AI is not set up yet'}</strong><p>${error || NOT_CONFIGURED} ${can ? 'For this search you can pick another provider below.' : 'Clues, links, prices, the tracker and the calendar all work without it.'}</p></div>`;
+    return route.key && !route.web && html`<div class="note"><strong>Brainstorm only</strong><p>${route.planModel} on your own server cannot browse the web, so it suggests from memory. Any link it gives is still checked against the shop's page.</p></div>`;
+  }
 
   // --- pieces -----------------------------------------------------------------
   function occasionRow(r, { onPerson = false, runs = [] } = {}) {
@@ -218,10 +223,10 @@ ${done && html`<div class="surface-card ready"><p><strong>That is a profile to w
 
   /** Provider and models for one search. */
   function searchModels(route) {
-    const { status, ready } = ai, routes = openRoutes(), several = routes.length > 1;
+    const { status, ready } = ai, routes = openRoutes(), several = routes.length > 1 || (!ready && canSearch());
     if (!several && !(ready && status.models.some((m, i) => i || m.efforts.length))) return '';
     const changed = ['key', 'planModel', 'planEffort', 'scoutModel', 'scoutEffort'].some((k) => route[k] !== status[k]);
-    return html`<details${changed && ' open'} data-routes="${forScript(routes)}" data-levels="${JSON.stringify(LEVELS)}"><summary>Model for this search</summary>${several && providerSelect('Provider', route, { load: 'Load models for this provider', exact: true })}
+    return html`<details${(changed || !ready) && ' open'} data-routes="${forScript(routes)}" data-levels="${JSON.stringify(LEVELS)}"><summary>Model for this search</summary>${several && providerSelect('Provider', route, { load: 'Load models for this provider', exact: true })}
 <p data-route-note aria-live="polite">${route.key && billing(route)}</p><div class="stack">${modelRows(route)}</div><p class="fine">${several ? 'For this search only.' : `On ${route.label}, for this search only.`} Settings has the ones used otherwise.</p></details>`;
   }
   /** route: with the models and efforts picked before a look at the preview, else those from Settings. */
@@ -230,7 +235,7 @@ ${done && html`<div class="surface-card ready"><p><strong>That is a profile to w
 <fieldset class="vibes"><legend>How big a gift?</legend>${Object.entries(TIERS).map(([k, v]) => html`<label class="vibe"><input type="radio" name="tier" value="${k}" ${k === tier && html`checked`}><span><strong>${v.label}</strong><small>${v.hint}</small></span></label>`)}</fieldset>
 ${field('steer', 'Anything to aim for this time?', { hint: 'Optional. For example: something to do together, or nothing that plugs in.', value: steer })}
 ${searchModels(route)}
-<div class="actions"><button class="btn primary" name="action" value="plan" ${!ai.ready && html`disabled`}>Plan 4 angles first</button><button class="btn" name="action" value="run" ${!ai.ready && html`disabled`}>Find gifts now</button><button class="link" formmethod="get" name="exact" value="1">Show exactly what will be sent</button></div>
+<div class="actions"><button class="btn primary" name="action" value="plan" ${!canSearch() && html`disabled`}>Plan 4 angles first</button><button class="btn" name="action" value="run" ${!canSearch() && html`disabled`}>Find gifts now</button><button class="link" formmethod="get" formnovalidate name="exact" value="1">Show exactly what will be sent</button></div>
 <p class="fine">Plan 4 angles first shows you where the scout wants to look, so you can change it before it searches. Find gifts now goes straight through.</p></form>
 <details ${exact && html`open`}><summary>What the AI will see</summary><p class="muted">${exact ? 'With your choices above, this is the whole text about them that gets sent.' : 'This gets sent, plus your choices above.'} Names on your list are taken out, and so are the links, emails, phone numbers, addresses and dates it recognizes. Glance over it: anything still identifying here will be sent.</p><pre>${JSON.stringify(payload, null, 1)}</pre></details>
 <p><a href="/person/${p.id}">Back to ${p.name}</a></p>`);
@@ -255,7 +260,7 @@ ${r.status === 'failed' && html`<p class="err" role="alert">The search did not f
 ${r.status === 'done' && !ideas.length && html`<p class="empty">Nothing passed the checks. Try another kind of gift, a hint, or a wider budget.</p>`}
 ${sure.length > 0 && html`<h2>Price and stock verified</h2><p class="muted">Read from the shop's own page and inside your budget. Tax is extra, and so is shipping unless it is listed.</p>${cards(sure, live)}`}
 ${maybe.length > 0 && html`<h2>Confirm before buying</h2><p class="muted">The price, stock or arrival could not be confirmed, so these may not fit the budget.</p>${cards(maybe, live)}`}
-${!busy && html`<div class="actions">${!inReview && html`<a class="btn" href="/search/${o.id}">Search again</a>`}<a class="btn" href="/person/${p.id}">Back to ${p.name}</a></div>${log.length > 0 && html`<details><summary>What the search did</summary>${logList}<p class="data">${r.provider} ${r.model}</p></details>`}
+${!busy && html`<div class="actions">${!inReview && html`<a class="btn" href="/search/${o.id}">Search again</a>`}<a class="btn" href="/person/${p.id}">Back to ${p.name}</a></div>${log.length > 0 && html`<details><summary>What the search did</summary>${logList}<p class="data">${r.provider} ${r.model.split(', ').map((m) => (ai.isKey(m) ? '[hidden]' : m)).join(', ')}</p></details>`}
 ${r.outbound_json && html`<details><summary>What the AI was told</summary><pre>${r.outbound_json}</pre></details>`}`}`, { refresh: busy, flash });
   }
   /** For the polling script: the same facts, no gift titles and no names. */

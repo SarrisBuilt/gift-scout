@@ -33,7 +33,7 @@ const MESSAGES = {
   tier: (c) => `${c.label} is not signed in to the plan that AGY_REQUIRE_TIER in .env asks for, so nothing was sent.`,
   quota: (c) => `The subscription behind ${c.label} is at its limit for now. Try again after it resets.`,
   quota_unknown: () => 'Could not read how much of the subscription is left, so nothing was sent. Try again, or see AGY_QUOTA_RESERVE in .env.',
-  model: (c, model) => `${c.label} does not offer the model "${model}" on this subscription. Pick another one in Settings, or check the model names in .env.`,
+  model: (c, model) => `${c.label} does not offer ${model ? `the model "${model}"` : 'the chosen model'} on this subscription. Pick another one in Settings, or check the model names in .env.`,
   not_found: (c) => `${c.label} was not found. Install it on the machine that runs Gift Scout and sign in, or set ${c.provider.toUpperCase()}_BIN in .env to its full path.`,
   unsupported_windows_shim: (c) => `${c.label} is installed, but only as a .cmd or .bat file of a kind that Gift Scout does not start. Set ${c.provider.toUpperCase()}_BIN in .env to the full path of its .exe file, or of its Node script (.js, .mjs or .cjs), then restart Gift Scout.`,
   jobs: (c) => `Windows PowerShell could not start ${c.label} in a way that keeps it under control, so nothing was sent. An antivirus program or a policy can be in the way. The server log says why.`,
@@ -161,7 +161,7 @@ function createAgy({ c, run, env }) {
 
   // agy also lists other makers' models. Those are billed by use, outside the subscription and outside the quota read above.
   const ours = (m) => isName(m?.name) && /^gemini-/i.test(m.modelId) && !ORCHESTRATOR.test(m.modelId) && !ORCHESTRATOR.test(m.name);
-  /** list: stop before any question, and return the names of the models on offer. */
+  /** list: stop before any question, and return the models on offer. */
   async function talk(io, jobDir, { model: asked, system, user, schema, web, list }) {
     const waiting = new Map(), messages = [], tools = new Map(); let nextId = 0;
     const allowed = (name) => web && name === 'search_web';
@@ -197,7 +197,7 @@ function createAgy({ c, run, env }) {
     if (!PLANS.test(tier)) throw new CliError('auth_plan', planName(tier));
     if (c.requireTier && !tier.toLowerCase().includes(c.requireTier.toLowerCase())) throw new CliError('tier', planName(tier));
     const offered = Array.isArray(session.models?.availableModels) ? session.models.availableModels : [];
-    if (list) return offered.filter(ours).map((m) => m.name);
+    if (list) return offered.filter(ours);
     const model = offered.find((m) => m?.name === asked || m?.modelId === asked);
     if (!model || !ours(model)) throw new CliError('model', model ? 'listed, but not one of the plan' : 'not in the list');
     await call('session/set_model', { sessionId, modelId: model.modelId });
@@ -214,8 +214,8 @@ function createAgy({ c, run, env }) {
     async ask(q) { const release = await admit(q.signal); try { return await converse(q); } finally { release(); } }, // after run, and so after the last of its processes
     async detect(signal) {
       checkSettings(env); await quotaLeft(signal); // there has to be a plan with limits. Whether enough is left is for each question to find out
-      const names = await converse({ list: true, web: false, signal, timeoutMs: CHECK_MS }); if (!names.length) throw new CliError('no_models');
-      return names.map((id) => ({ id, label: id }));
+      const offered = await converse({ list: true, web: false, signal, timeoutMs: CHECK_MS }); if (!offered.length) throw new CliError('no_models');
+      return offered.map(({ name, modelId }) => ({ id: name, label: name, modelId }));
     },
   };
 }

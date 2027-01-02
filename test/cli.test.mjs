@@ -217,8 +217,8 @@ test('agy: the plan, the model and the quota have to be right before anything is
   for (const id of ['ws-paygo-standard-tier', 'api-key-tier', 'vertex', 'something-new', 'ws-gemini-teams-premium-tier-paygo', 'paygo-pro', 'ws-gemini-teams-premium-tier\nx']) { const a = setup(t, 'agy', { tier: { id, name: 'Gemini Teams Premium' } }); await unsent(a, /plan that Gift Scout does not know as a subscription.*nothing was sent/); assert.match(a.logged.join(), /signed in to/); }
   for (const id of ['ws-gemini-teams-premium-tier', 'gemini-team-standard-tier', 'free-tier', 'g1-pro-tier', 'google-ai-ultra', 'teams-premium']) await setup(t, 'agy', { tier: { id } }).ask();
   await unsent(setup(t, 'agy', {}, { AGY_REQUIRE_TIER: 'other' }), /AGY_REQUIRE_TIER/); await setup(t, 'agy', {}, { AGY_REQUIRE_TIER: 'PREMIUM' }).ask();
-  for (const AI_MODEL of ['missing', 'Other Maker']) await unsent(setup(t, 'agy', {}, { AI_MODEL }), /does not offer the model/);
-  await unsent(setup(t, 'agy', { models: [{ name: 'Gemini Plain', modelId: 'gemini-orchestrator-high' }] }, { AI_MODEL: 'Gemini Plain' }), /does not offer the model/);
+  for (const AI_MODEL of ['missing', 'Other Maker']) await unsent(setup(t, 'agy', {}, { AI_MODEL }), /does not offer the chosen model/);
+  await unsent(setup(t, 'agy', { models: [{ name: 'Gemini Plain', modelId: 'gemini-orchestrator-high' }] }, { AI_MODEL: 'Gemini Plain' }), /does not offer the chosen model/);
   for (const [play, re] of [[{ auth: usage(0.9, 0.03) }, /at its limit/], [{ auth: 'no json' }, /Could not read how much/], [{ auth: usage() }, /Could not read/], [{ auth: usage(7) }, /Could not read/], [{ authExit: 1 }, /Could not read/]]) { const a = setup(t, 'agy', play); await unsent(a, re); assert.equal(a.cli.runs().length, 0); }
   // Without a reserve the last of the plan may be used, but there still has to be one.
   const none = { AGY_QUOTA_RESERVE: '0' }, last = setup(t, 'agy', { auth: usage(0) }, none); await last.ask(); assert.equal(last.cli.checks().length, 1);

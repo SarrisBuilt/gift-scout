@@ -96,25 +96,26 @@ function watch(box) {
   if (!box) return;
   const log = box.querySelector('[data-log]'), angles = box.querySelector('[data-angles]'), status = box.querySelector('[data-status]');
   const item = (text) => { const li = document.createElement('li'); li.textContent = text; return li; };
+  // One missed answer is nothing to worry about. From the second in a row on it is said, until one comes through again.
+  let missed = 0; const lost = document.createElement('p'); lost.className = 'note'; lost.role = 'alert'; lost.textContent = 'Connection lost. Retrying...';
   const tick = async () => {
     try {
-      const res = await fetch(`/api/run/${box.dataset.run}`, { headers: { accept: 'application/json' } });
+      const res = await fetch(`/api/run/${box.dataset.run}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
       if (res.status === 401) return location.reload();
-      if (res.ok) {
-        const run = await res.json();
-        if (!['queued', 'planning', 'queued_scout', 'running'].includes(run.status)) return location.reload();
-        if (status.textContent !== run.label) status.textContent = run.label;
-        for (const line of run.log.slice(log.children.length)) log.append(item(line));
-        run.angles.forEach((a, i) => {
-          let li = angles.children[i];
-          if (!li) { li = document.createElement('li'); li.append(document.createElement('strong'), document.createElement('span')); li.lastChild.className = 'data'; angles.append(li); }
-          const now = a.state === 'done' ? `${a.found} found` : a.state;
-          if (li.className !== a.state) li.className = a.state;
-          if (li.firstElementChild.textContent !== a.name) li.firstElementChild.textContent = a.name;
-          if (li.lastElementChild.textContent !== now) li.lastElementChild.textContent = now;
-        });
-      }
-    } catch { /* offline for a moment; try again */ }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const run = await res.json(); missed = 0; lost.remove();
+      if (!['queued', 'planning', 'queued_scout', 'running'].includes(run.status)) return location.reload();
+      if (status.textContent !== run.label) status.textContent = run.label;
+      for (const line of run.log.slice(log.children.length)) log.append(item(line));
+      run.angles.forEach((a, i) => {
+        let li = angles.children[i];
+        if (!li) { li = document.createElement('li'); li.append(document.createElement('strong'), document.createElement('span')); li.lastChild.className = 'data'; angles.append(li); }
+        const now = a.state === 'done' ? `${a.found} found` : a.state;
+        if (li.className !== a.state) li.className = a.state;
+        if (li.firstElementChild.textContent !== a.name) li.firstElementChild.textContent = a.name;
+        if (li.lastElementChild.textContent !== now) li.lastElementChild.textContent = now;
+      });
+    } catch { if (++missed === 2) box.prepend(lost); }
     setTimeout(tick, 2500);
   };
   setTimeout(tick, 2500);

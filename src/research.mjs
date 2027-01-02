@@ -300,11 +300,11 @@ export function makeResearch(db, { ai, spend, checkLink = realCheck, currency = 
   }
 
   const modelsOf = (route) => [...new Set([route.planModel, route.scoutModel])].join(', ');
-  /** route (a key such as subscription:agy), the two models and the two efforts: for this search only, instead of the ones from Settings. pauseAfterPlan: stop at the angles until resume(). */
+  /** route (a key such as subscription:agy), the two models and the two efforts: for this search only, instead of the ones from Settings. Only the route that is used has to be ready: one that is asked for works while the one from Settings is paused, never the other way round. pauseAfterPlan: stop at the angles until resume(). */
   function start(personId, occasionId, { vibe = 'balanced', tier = 'any', steer = '', pauseAfterPlan = false, route: asked, planModel, planEffort, scoutModel, scoutEffort } = {}) {
-    if (!ai.ready) throw new AiError(ai.status.error || NOT_CONFIGURED, 'not_configured');
+    if (asked == null && !ai.ready) throw new AiError(ai.status.error || NOT_CONFIGURED, 'not_configured');
     const s = asked == null ? ai.status : ai.route(asked); let r;
-    try { r = ai.resolveRoute({ route: s?.key ?? '', planModel: planModel || s?.planModel, planEffort, scoutModel: scoutModel || s?.scoutModel, scoutEffort }); } catch { throw new UserError('Pick a provider from the list, models that belong to it, and efforts those models have. What is set up may have changed since that page was opened.'); }
+    try { r = ai.resolveRoute({ route: s?.key ?? '', planModel: planModel || s?.planModel, planEffort, scoutModel: scoutModel || s?.scoutModel, scoutEffort }); } catch { throw new UserError(s?.error || 'Pick a provider from the list, models that belong to it, and efforts those models have. What is set up may have changed since that page was opened.'); }
     const open = db.prepare(`SELECT id FROM run WHERE occasion_id = ? AND status IN ${ACTIVE}`).get(occasionId);
     if (open) return open.id;
     const route = { route: r.key, mode: r.mode, provider: r.provider, planModel: r.planModel, planEffort: r.planEffort, scoutModel: r.scoutModel, scoutEffort: r.scoutEffort, web: r.web, endpoint: r.endpoint };

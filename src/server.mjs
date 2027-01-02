@@ -113,6 +113,8 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
         setSetting(db, subKey(provider), on);
         // The first thing ever to be set up is also the one to use, and so is the only one when AI_MODE asks for a subscription. After that, only a choice changes which one is.
         if (first || (undecided(db) && ai.wanted === key)) saveRoute(db, key);
+        // Being the default can make the general effort in .env its own. When it does not have that one, nothing of this is kept.
+        if (on === '1' && known().error) throw new UserError(`${known().label} cannot be turned on. ${known().error}`);
       });
       return { to: `/settings?m=${on === '1' ? 'ai_on' : 'ai_off'}#subs` };
     })],
@@ -130,7 +132,7 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
       if (sent.length) try { ai.resolveRoute({ route: r.key, planModel: f.get('plan_model') ?? r.planModel, planEffort: f.get('plan_effort'), scoutModel: f.get('scout_model') ?? r.scoutModel, scoutEffort: f.get('scout_effort') }); } catch {
         throw new UserError(`Nothing was saved. Pick a model from the list, and an effort that model has. ${r.mode === 'api' ? 'Custom API models on this page' : `${modelsSetting(r.provider)} in .env`} can add more models.`);
       }
-      tx(db, () => { for (const [kind, what, v] of sent) setSetting(db, what === 'model' ? modelKey(kind, r.mode, r.provider) : effortKey(kind, r.key), v); saveRoute(db, r.key); });
+      tx(db, () => { for (const [kind, what, v] of sent) setSetting(db, what === 'model' ? modelKey(kind, r.mode, r.provider) : effortKey(kind, r.key), v); saveRoute(db, r.key); if (!ai.route(r.key)) throw new UserError(`${ai.status.error} Nothing was saved.`); });
       return { to: `/settings?m=${moved ? 'ai_route' : 'ai_saved'}#ai` };
     })],
     // Models for an API, by their names. What is built in or in .env stays. Removing one that is picked changes nothing about that choice: the AI pauses until another one is made.
@@ -138,7 +140,7 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
       const key = apiIn(f), action = f.get('action'), model = (f.get('model') ?? '').trim(), p = ai.providers.find((x) => x.key === key && x.mode === 'api');
       if (!p || (f.has('provider') && f.get('provider') !== p.provider) || !['add', 'remove'].includes(action)) throw new UserError('Pick an API provider from the list, and a model to add or remove. Subscription CLIs have their own models. Nothing was changed.');
       if (p.reason) throw new UserError(`${p.label} cannot be used: ${p.reason}. Nothing was changed.`);
-      if (badApiModelName(p.provider, model)) throw new UserError(`That is not a model ID ${p.label} can use. Copy it as the provider writes it: 120 characters or less, without spaces${p.provider === 'gemini' ? ', only letters, digits, dots, dashes and underscores' : ''}. Nothing was changed.`);
+      if (badApiModelName(p.provider, model) || ai.isKey(model)) throw new UserError(`That is not a model ID ${p.label} can use. Copy it as the provider writes it: 120 characters or less, without spaces${p.provider === 'gemini' ? ', only letters, digits, dots, dashes and underscores' : ''}. Nothing was changed.`);
       const { models } = ai.route(key), has = models.find((m) => m.id === model), saved = ai.savedApiModels(p.provider), keep = (list) => setSetting(db, addedKey(p.provider), JSON.stringify(list));
       if (action === 'add') {
         if (!has && models.length >= ai.maxModels) throw new UserError(`The list is full: ${ai.maxModels} models in all, with the built-in ones and those from .env. Remove one first. Nothing was changed.`);
@@ -218,7 +220,7 @@ function createApp({ config, db, spend, ai, research, ideas, profiler, auth }) {
       const choice = { vibe: vibeOf(q), tier: tierOf(q), steer: t(q, 'steer', 400) || (/^\d{1,15}$/.test(like) ? research.likeSteer(p.id, Number(like)) : '') };
       return P.search({ p, o, ...choice, route, exact: q.has('exact'), when: nextDate(o, p.birthday), payload: research.preview(p.id, o.id, choice) });
     }],
-    ['POST', /^\/search\/(\d+)$/, async ([id], f) => { await ai.probeSubscriptions({ only: 'on', maxAgeMs: Infinity }); const { o, p } = active(id); if (!ai.ready) return { status: 503, body: P.setup('Find gifts') }; return { to: `/run/${research.start(p.id, o.id, { vibe: vibeOf(f), tier: tierOf(f), steer: t(f, 'steer', 400), pauseAfterPlan: f.get('action') === 'plan', route: f.get('route'), planModel: f.get('plan_model'), planEffort: f.get('plan_effort'), scoutModel: f.get('scout_model'), scoutEffort: f.get('scout_effort') })}` }; }],
+    ['POST', /^\/search\/(\d+)$/, async ([id], f) => { await ai.probeSubscriptions({ only: 'on', maxAgeMs: Infinity }); const { o, p } = active(id); if (!ai.ready && !f.has('route')) return { status: 503, body: P.setup('Find gifts') }; return { to: `/run/${research.start(p.id, o.id, { vibe: vibeOf(f), tier: tierOf(f), steer: t(f, 'steer', 400), pauseAfterPlan: f.get('action') === 'plan', route: f.get('route'), planModel: f.get('plan_model'), planEffort: f.get('plan_effort'), scoutModel: f.get('scout_model'), scoutEffort: f.get('scout_effort') })}` }; }],
     ['GET', /^\/run\/(\d+)$/, ([id], _, q) => P.run(runView(id, { flash: flash(q) }))],
     ['GET', /^\/api\/run\/(\d+)$/, ([id]) => ({ json: P.runStatus(need(one('SELECT * FROM run WHERE id = ?', id)), one('SELECT count(*) n FROM idea WHERE run_id = ?', id).n) })],
     ['POST', /^\/run\/(\d+)\/scout$/, ([id], f) => {

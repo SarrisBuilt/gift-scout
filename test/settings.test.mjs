@@ -239,3 +239,31 @@ test('a model that is removed while a search runs or waits: nothing more is sent
   const db = openDb(':memory:'); let list = '["mine"]'; const f = fakeFetch(() => { list = '[]'; return reply({ error: { message: 'response schema is unsupported with tools' } }, 400); }), ai = createAi({ config: readAiConfig(G), spend: createSpend(db), fetchImpl: f, savedModels: () => list, savedModel: () => 'mine' }), route = ai.status;
   const ask = () => ai.ask({ kind: 'scout', name: 'picks', system: 'SYS', user: 'USER', schema: PICKS, web: true, maxTokens: 1000, timeoutMs: 5000, route }); for (let i = 0; i < 2; i++) { await assert.rejects(ask(), { code: 'not_configured', message: /no longer on offer/ }); assert.equal(f.calls.length, 1); }
 });
+test('the default is paused: a search that names another provider runs there, and one that names none does not run', async (t) => {
+  const openai = () => ({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(next()) }] }], usage: { input_tokens: 1000, output_tokens: 200 } }); let asked; const next = () => answer(asked);
+  const saved = { ai_route: 'api:gemini', 'ai_api_models:gemini': '["mine"]', 'ai_plan_model:api:gemini': 'mine' }, off = (page) => [...page.matchAll(/name="action" value="\w+" (disabled)?>/g)].map((m) => !!m[1]);
+  await using(t, { env: { ...G, ...O, AI_API_PROVIDERS: 'gemini,openai', AI_PROVIDER: 'gemini' }, saved, answers: ({ body }) => { asked = body.instructions; return openai(); } }, async (a) => {
+    a.db.exec(PERSON); assert.equal(a.ai.ready, true); await change(a, 'remove', 'gemini', 'mine'); assert.deepEqual([a.ai.status.state, a.ai.route('api:openai').state], ['unavailable', 'ready']);
+    const page = (await a.go('/search/1')).t; assert.match(page, /Your default AI is paused<\/strong><p>The model saved for planning is no longer on offer for Gemini API[\s\S]*pick another provider below/); assert.match(page, /<details open data-routes/); assert.deepEqual([off(page), options(page).map(([key, , can]) => [key, can])], [[false, false], [['api:openai', true], ['api:gemini', true]]]);
+    const other = (await a.go('/search/1?route=api%3Aopenai')).t; assert.ok(!/is paused/.test(other)); assert.deepEqual([picked(other, 'route'), picked(other, 'plan_model'), off(other)], ['api:openai', 'gpt-6-luna', [false, false]]);
+    // The default, left alone or as the form sends it: refused, and nobody takes its place.
+    assert.equal((await a.go('/search/1', { action: 'run' })).s, 503); const same = await a.go('/search/1', { action: 'run', route: 'api:gemini', scout_model: 'gemini-3.5-flash-lite' }); assert.equal(same.s, 400); assert.match(same.t, /saved for planning is no longer on offer/); for (const route of ['', 'nonsense', 'api:anthropic', 'subscription:claude']) assert.equal((await a.go('/search/1', { action: 'run', route })).s, 400, route);
+    assert.throws(() => a.research.start(1, 1), { code: 'not_configured' }); assert.ok(a.research.queueUpcoming(365).note); assert.equal(a.row('SELECT count(*) n FROM run').n, 0); a.nothing();
+    const run = await settled(a.db, Number(/\d+$/.exec((await a.go('/search/1', { action: 'run', route: 'api:openai', plan_model: 'gpt-6-luna', scout_model: 'gpt-6-luna' })).to)[0])); assert.deepEqual([run.status, run.provider, run.model], ['done', 'openai', 'gpt-6-luna'], run.error);
+    assert.ok(a.f.calls.length && a.f.calls.every((c) => c.url === 'https://api.openai.com/v1/responses')); assert.deepEqual([a.ai.status.state, a.settings().ai_route], ['unavailable', 'api:gemini']); // for that search only
+  });
+  // A default that is not even there, next to the one provider that is: the page still has the list to pick it from.
+  await using(t, { env: O, out: ['claude'], saved: { ai_route: 'subscription:claude', 'ai_sub_enabled:claude': '1' } }, async (a) => {
+    a.db.exec(PERSON); const page = (await a.go('/search/1')).t; assert.match(page, /Your default AI is paused/); assert.match(page, /<select name="route" required data-route-select><option value="" disabled selected>Pick a provider</); assert.deepEqual([options(page).map(([key]) => key), off(page)], [['api:openai'], [false, false]]); assert.equal((await a.go('/search/1', { action: 'run' })).s, 503); a.nothing();
+  });
+  await using(t, { env: G, saved }, async (a) => { a.db.exec(PERSON); await change(a, 'remove', 'gemini', 'mine'); const page = (await a.go('/search/1')).t; assert.match(page, /AI is paused/); assert.deepEqual(off(page), [true, true]); }); // nobody else to ask
+  await using(t, {}, async (a) => { a.db.exec(PERSON); const page = (await a.go('/search/1')).t; assert.match(page, /AI is not set up yet/); assert.deepEqual(off(page), [true, true]); });
+});
+test('a search page that loses the server says so from the second missed answer on, until one comes through', async () => {
+  const code = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), from = code.indexOf('function watch(box) {'), el = () => ({ children: [], remove() { this.in = false; } }), parts = {}, seen = { reloads: 0 }; let tick, next;
+  const box = { dataset: { run: '7' }, querySelector: (s) => (parts[s] ??= el()), prepend: (x) => { x.in = true; seen.lost = x; } }, run = { status: 'running', label: 'Searching', log: [], angles: [] };
+  new Function('box', 'document', 'setTimeout', 'fetch', 'location', `${code.slice(from)}\nwatch(box);`)(box, { createElement: el }, (fn) => { tick = fn; }, async () => next(), { reload: () => { seen.reloads++; } });
+  const go = async (answer) => { next = answer; await tick(); return !!seen.lost?.in; }, down = () => { throw new TypeError('fetch failed'); }, broken = () => reply('<html>', 502), fine = () => reply(run);
+  assert.deepEqual([await go(fine), await go(down), await go(fine), await go(broken)], [false, false, false, false]); assert.equal(await go(down), true); assert.deepEqual([seen.lost.textContent, seen.lost.role], ['Connection lost. Retrying...', 'alert']);
+  assert.deepEqual([await go(broken), await go(fine), await go(down), seen.reloads], [true, false, false, 0]); await go(() => reply({}, 401)); assert.equal(seen.reloads, 1);
+});
